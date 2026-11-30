@@ -239,6 +239,8 @@
             t = t0 + 100000; mode = ['Too Many Requests']; send(outC);
             T.eq('B1 (c): nothing new is signed above a gap that did not fill (0.1.83 signed 8, 9 "OK" behind it)', signed, [7]);
             T.ok('B1 (c): the refusal is ETH_GAP, notSent, names the gapped tx in full', outC[1] && outC[1].gap && outC[1].notSent && /ETH_GAP: .*nonce 7, tx 0x[0-9a-f]{64}\)/.test(outC[1].message));
+            T.ok('0.1.88: the re-broadcast gap is worded neutrally (no "next pass", which means nothing in the wallet)', outC[1] && !/next pass/.test(outC[1].message)
+                && /Nothing new was signed, so nothing can queue behind it; a later attempt signs once the earlier one is resolved or 120 s old\.$/.test(outC[1].message));
             var nSent = sent.length;
             t = t0 + ETX.STALE_MS; mode = []; send(outC);
             T.eq('B1 (c): the repeated failures did not restart the heal clock: at first failure + STALE_MS the slot is re-used', [signed, typeof outC[3]], [[7, 7], 'string']);

@@ -95,6 +95,8 @@
         S.net = 'ok'; S.lookupDown = true; t += 5000; usdt(S, '500', out);
         T.eq('F1 (c): the lookup unanswered: refused, notSent, nothing signed', [!!out[1].notSent, !!out[1].gap, S.signed.length], [true, true, 1]);
         T.ok('F1 (c): it names the earlier attempt in full', String(out[1].message).indexOf(out[0].txHash) >= 0);
+        T.ok('0.1.88: the lookup gap is worded neutrally (no "next pass")', !/next pass/.test(out[1].message)
+            && /Nothing new was signed; a later attempt signs once the earlier one is resolved or 120 s old\.$/.test(out[1].message));
         S.lookupDown = false; t += 5000; usdt(S, '500', out); S.mine();
         T.eq('F1 (c): once answered: the first tx, paid once', [out[2], S.signed.length, S.transfers()], [out[0].txHash, 1, 1]);
 

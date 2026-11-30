@@ -255,5 +255,72 @@ ok('boot: paired → no overlay', root().textContent.indexOf('needs Write permis
     AX.ui.state.tab = 'swap';
 })();
 
+// 0.1.88 (fourth review of 0.1.86): the Wallet's Send (app.js doSend, page only). A retry of the SAME transfer after an
+// unknown outcome, at ANY age, needs two presses; a different amount / recipient / asset is unaffected; a confirmed success
+// clears it. AX.wallet's senders are stubbed: what matters is whether the page called them.
+vm.runInThisContext(fs.readFileSync(path.join(ROOT, 'lib/app.js'), 'utf8'), { filename: 'lib/app.js' });
+(function () {
+    const W = AX.wallet, real = { eth: W.sendEth, usdt: W.sendUsdt, setTimeout: global.setTimeout, now: Date.now };
+    const TO = '0x' + 'bb'.repeat(20), OTHER = '0x' + 'cc'.repeat(20), h = c => '0x' + c.repeat(32);
+    const calls = [], next = [];
+    W.sendUsdt = function (rpc, pk, from, to, amt, cb) { calls.push('usdt ' + to + ' ' + amt); cb.apply(null, next.shift()); };
+    W.sendEth = function (rpc, pk, from, to, amt, cb) { calls.push('eth ' + to + ' ' + amt); cb.apply(null, next.shift()); };
+    global.setTimeout = function () { return 0; };   // doSend's 15 s balance refresh
+    const unknown = hash => { const e = new Error('no clear answer: null'); e.txHash = hash; e.nonce = 7; return [e]; };
+    const gap = hash => { const e = new Error('ETH_GAP: an earlier attempt of this same transaction (tx ' + hash + ') got no clear answer'); e.notSent = true; e.gap = true; return [e]; };
+    const sent = hash => [null, hash];
+    const send = (a, to, amt) => AX.app._doSend(a, to, amt), status = () => AX.ui.state.status;
+    const warning = hash => 'An earlier attempt of this exact transfer (tx ' + hash + ') may have gone out. Check it on a block explorer. Press Send again to send it anyway.';
+
+    next.push(unknown(h('a1'))); send('usdt', TO, '500');
+    ok('send: an unknown outcome says MAY have gone out, with the full hash', calls.length === 1 && status().indexOf('The transfer MAY have gone out') === 0 && status().indexOf(h('a1')) > 0);
+    Date.now = () => real.now() + 86400000;          // a day later: the engine's 120 s window is long gone
+    send('usdt', TO, '500');
+    ok('send: the same transfer a day later does NOT go out on one press; the full earlier hash is shown', calls.length === 1 && status() === warning(h('a1')));
+    next.push(sent(h('b2'))); send('usdt', '0x' + 'BB'.repeat(20), '500.000');   // the same transfer, spelled differently
+    ok('send: the second press sends it (mixed-case address, 500.000 = 500)', calls.length === 2 && status().indexOf('✓ Sent — tx ' + h('b2')) === 0);
+    next.push(sent(h('c3'))); send('usdt', TO, '500');
+    ok('send: a confirmed success cleared it: the next identical transfer goes out on one press', calls.length === 3);
+
+    next.push(unknown(h('d4'))); send('usdt', TO, '7');
+    next.push(sent(h('e5'))); send('usdt', TO, '8');
+    next.push(sent(h('f6'))); send('usdt', OTHER, '7');
+    next.push(sent(h('a7'))); send('eth', TO, '7');
+    ok('send: a different amount, recipient or asset is unaffected (one press each)', calls.length === 7 && status().indexOf('✓ Sent — tx ' + h('a7')) === 0);
+    send('usdt', TO, '7');
+    ok('send: the unknown 7 USDT asks first', calls.length === 7 && status() === warning(h('d4')));
+    next.push(gap(h('d4'))); send('usdt', TO, '7');
+    ok('send: the second press went to the engine, which answered ETH_GAP (nothing new signed)', calls.length === 8 && status().indexOf('Nothing new was sent, but an earlier attempt') === 0);
+    send('usdt', TO, '7');
+    ok('send: after that gap the next press asks again (same earlier hash)', calls.length === 8 && status() === warning(h('d4')));
+    next.push(unknown(h('b8'))); send('usdt', TO, '7');
+    send('usdt', TO, '7');
+    ok('send: a second unknown outcome replaces the hash shown', calls.length === 9 && status() === warning(h('b8')));
+    next.push(sent(h('b8'))); send('usdt', TO, '7');
+    next.push(sent(h('c9'))); send('usdt', TO, '7');
+    ok('send: the engine found the earlier tx (success): cleared, the next one is one press', calls.length === 11);
+    const busy = new Error('ETH_BUSY: another instance is broadcasting'); busy.notSent = true; busy.busy = true;
+    next.push([busy]); send('eth', TO, '1');
+    next.push(sent(h('d0'))); send('eth', TO, '1');
+    ok('send: a provable non-send with no earlier unknown leaves nothing to confirm (one press)', calls.length === 13 && status().indexOf('✓ Sent — tx ' + h('d0')) === 0);
+    W.sendEth = real.eth; W.sendUsdt = real.usdt; global.setTimeout = real.setTimeout; Date.now = real.now;
+})();
+// 0.1.88: the Withdraw status only claims "stays off" when the user-off key was recorded
+(function () {
+    const realMaker = AX.maker, realScan = AX.book.scan, flags = [];
+    let res = null;
+    AX.maker = { validAvail: () => true, tombstone: function (avail, cb, why, user) { flags.push(user); cb(res); } };
+    AX.book.scan = function () {};
+    const status = () => AX.ui.state.status;
+    res = null; AX.app._onWithdraw();
+    ok('withdraw: success', status() === 'Market withdrawn.');
+    res = Object.assign(new Error('could not record the withdraw; the market may come back: try again'), { offNotRecorded: true }); AX.app._onWithdraw();
+    ok('withdraw: an unrecorded key says so and does NOT claim the market stays off', status() === 'Withdraw failed: could not record the withdraw; the market may come back: try again');
+    res = new Error('node busy'); AX.app._onWithdraw();
+    ok('withdraw: a failed send with the key recorded: stays off, and the background engine sends it again', status().indexOf('Withdraw failed: node busy Your market stays off') === 0 && status().indexOf('sends the withdraw again') > 0);
+    ok('withdraw: always the user\'s own (user = true)', flags.length === 3 && flags.every(f => f === true));
+    AX.maker = realMaker; AX.book.scan = realScan;
+})();
+
 console.log('\n' + (fail === 0 ? '✅ UI RENDER PASS' : '❌ UI RENDER FAIL') + ` — ${pass} passed, ${fail} failed`);
 if (fail) { console.log(fails.join('\n')); process.exit(1); }

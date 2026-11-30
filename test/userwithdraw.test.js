@@ -16,11 +16,15 @@
             shared.book.push({ by: name, live: !!(p.en && (p.bids.length || p.asks.length)), bids: p.bids.map(function (l) { return l.p; }) });
             cb(null);
         };
-        A.maker.configure({ identity: { publicId: function () { return '0x' + 'ab'.repeat(64); } }, myMinimaPk: MYPK, ethAddr: '0xMAKERETH', notify: noop, onOrder: noop });
+        A.maker.configure({ identity: { publicId: function () { return '0x' + 'ab'.repeat(64); } }, myMinimaPk: MYPK, ethAddr: '0xMAKERETH',
+            notify: function (t) { shared.notes.push(name + ':' + t); }, onOrder: noop });
         A.htlc.ETH_FIRST_PAUSED = false;
         return A;
     }
-    function world(key) { shared = { kv: {}, book: [] }; clock = { t: 1800000000000 }; }
+    function world(key) { shared = { kv: {}, book: [], notes: [] }; clock = { t: 1800000000000 }; }
+    // 0.1.88: every keep-alive callback error, over every scenario (no automatic path may trip the publish refusal)
+    var kaErrs = [];
+    function kaCb(err) { if (err) kaErrs.push(err.message); }
     function liveOf(o) { var p = o && o.pairs && o.pairs.USDT; return !!(p && p.en && (p.bids.length || p.asks.length)); }
     /** one service poll (service.js poll(), maker part); price: the peg's fresh mid, avail: the balances read */
     function poll(svc, price, avail) {
@@ -28,7 +32,7 @@
         svc.maker.loadConfig(noop);
         if (price) svc.peg._setPrice(price, 0);
         svc.maker.refreshPeg(noop);
-        svc.maker.keepAlive(avail || BAL, noop);
+        svc.maker.keepAlive(avail === undefined ? BAL : avail, kaCb);
     }
     function polls(svc, n, price) { var from = shared.book.length; for (var i = 0; i < n; i++) poll(svc, price); return shared.book.slice(from); }
     function liveBy(entries, name) { return entries.filter(function (e) { return e.by === name && e.live; }).length; }
@@ -183,4 +187,122 @@
     after = polls(svc, 20);
     T.eq('a failed Withdraw send: the error is reported, the service still answers nothing and re-publishes nothing',
         [!!werr, liveBy(after, 'service'), answers(svc, 0.003)], [true, 0, 0]);
+
+    // ===================== 0.1.88 (fourth review of 0.1.86) =====================
+    // Ports of the reviewer's c/c_user.js (scenarios 3 and 4) and c/c_host.js.
+    function last() { return shared.book[shared.book.length - 1]; }
+    /** One service poll as service.js runs it, with the responder's answer measured where it runs (after reloadShared,
+     *  before the keep-alive): the number of locks on `bid` it answered. */
+    function pollAnswers(svc, price, bid, avail) {
+        clock.t += 60000;
+        svc.maker.loadConfig(noop);
+        if (price) svc.peg._setPrice(price, 0);
+        var a = answers(svc, bid);
+        svc.maker.refreshPeg(noop);
+        svc.maker.keepAlive(avail === undefined ? BAL : avail, kaCb);
+        return a;
+    }
+    function failSend(A) { var real = A.book.publishFresh; A.book.publishFresh = function (me, o, cb) { cb(new Error('node busy')); }; return function () { A.book.publishFresh = real; }; }
+    [false, true].forEach(function (pegged) {
+        var tag = pegged ? 'pegged' : 'manual', bid = pegged ? 0.00297 : 0.003, cfg = pegged ? PEGGED : MANUAL, lad = pegged ? { bids: [], asks: [] } : LADDER;
+        [BAL, null].forEach(function (avail) {
+            var how = avail ? '' : ', the service\'s balance unreadable';
+            // (a) the Withdraw's own tombstone send failed: the book still shows the market LIVE
+            world(); page = engine('page'); svc = engine('service');
+            [page, svc].forEach(function (A) { A.trading.loadKey('minima'); A.peg._setPrice(0.003, 0); });
+            page.maker.saveConfig(cfg, lad, noop); page.maker.publish(BAL, noop, true);
+            pollAnswers(svc, 0.003, bid); pollAnswers(svc, 0.003, bid);
+            var restore = failSend(page), werr = null;
+            page.maker.tombstone(BAL, function (e) { werr = e; }, null, true); restore();
+            var setupA = [!!werr, last().live], n0 = shared.book.length, nn = shared.notes.length;
+            var got = [pollAnswers(svc, 0.003, bid, avail), pollAnswers(svc, 0.003, bid, avail)];
+            T.eq('0.1.88 (1a) ' + tag + how + ': the Withdraw send failed (book LIVE); within two polls the service\'s tombstone is newest, nothing answered meanwhile',
+                [setupA, got, last().by, last().live, shared.book.length - n0], [[true, true], [0, 0], 'service', false, 1]);
+            var n1 = shared.book.length;
+            for (var k = 0; k < 20; k++) pollAnswers(svc, 0.003, bid, avail);
+            T.eq('0.1.88 (1a) ' + tag + how + ': then quiet: 20 more polls post nothing; the service\'s re-sent withdraw raised no notification',
+                [shared.book.length - n1, shared.notes.length - nn], [0, 0]);
+
+            // (b) a service keep-alive publish in flight when Withdraw was pressed lands AFTER the tombstone
+            world(); page = engine('page'); svc = engine('service');
+            [page, svc].forEach(function (A) { A.trading.loadKey('minima'); A.peg._setPrice(0.003, 0); });
+            page.maker.saveConfig(cfg, lad, noop); page.maker.publish(BAL, noop, true);
+            pollAnswers(svc, 0.003, bid);
+            clock.t += 601000; svc.maker.loadConfig(noop); svc.peg._setPrice(0.0031, 0);   // the cadence is due
+            var real = svc.book.publishFresh, held = null;
+            svc.book.publishFresh = function (me, o, cb) { held = function () { real(me, o, cb); }; };
+            svc.maker.keepAlive(BAL, kaCb);                    // read maker_off = '': its publish is now in flight
+            svc.book.publishFresh = real;
+            page.maker.tombstone(BAL, noop, null, true);       // the user's Withdraw lands first
+            if (held) held();                                  // the service's publish lands after it
+            var setupB = [!!held, last().by, last().live];
+            n0 = shared.book.length;
+            got = [pollAnswers(svc, 0.0031, bid, avail), pollAnswers(svc, 0.0031, bid, avail)];
+            T.eq('0.1.88 (1b) ' + tag + how + ': a keep-alive publish landed after the Withdraw (book LIVE); within two polls the tombstone is newest, nothing answered',
+                [setupB, got, last().by, last().live, shared.book.length - n0], [[true, 'service', true], [0, 0], 'service', false, 1]);
+            n1 = shared.book.length;
+            for (k = 0; k < 20; k++) pollAnswers(svc, 0.0031, bid, avail);
+            T.eq('0.1.88 (1b) ' + tag + how + ': then 20 polls post nothing more', shared.book.length - n1, 0);
+        });
+        // a single context (a desktop host): its own Withdraw send failed; its keep-alive sends it at the next poll
+        world(); var one = engine('desktop'); one.trading.loadKey('minima'); one.peg._setPrice(0.003, 0);
+        one.maker.saveConfig(cfg, lad, noop); one.maker.publish(BAL, noop, true);
+        var r1 = failSend(one), e1 = null; one.maker.tombstone(BAL, function (e) { e1 = e; }, null, true); r1();
+        var liveBefore = last().live, n2 = shared.book.length, a1 = pollAnswers(one, 0.003, bid);
+        T.eq('0.1.88 (1a) single context, ' + tag + ': the failed Withdraw is sent by the next keep-alive, nothing answered, once',
+            [!!e1, liveBefore, a1, last().live, shared.book.length - n2], [true, true, 0, false, 1]);
+        for (var q = 0; q < 10; q++) pollAnswers(one, 0.003, bid);
+        T.eq('0.1.88 single context, ' + tag + ': a Withdraw that went out is not re-sent (10 polls, nothing posted)', shared.book.length - n2, 1);
+        // a two-context Withdraw that went out costs exactly one extra (quiet) tombstone from the service
+        world(); page = engine('page'); svc = engine('service');
+        [page, svc].forEach(function (A) { A.trading.loadKey('minima'); A.peg._setPrice(0.003, 0); });
+        page.maker.saveConfig(cfg, lad, noop); page.maker.publish(BAL, noop, true); pollAnswers(svc, 0.003, bid);
+        page.maker.tombstone(BAL, noop, null, true);
+        var n3 = shared.book.length, nn3 = shared.notes.length;
+        for (q = 0; q < 20; q++) pollAnswers(svc, 0.003, bid);
+        T.eq('0.1.88 two contexts, ' + tag + ': a Withdraw that went out: one extra tombstone from the service in 20 polls, no notification, nothing live',
+            [shared.book.length - n3, shared.book.slice(n3).filter(function (e) { return e.live; }).length, shared.notes.length - nn3], [1, 0, 0]);
+    });
+
+    // (2) publish WITHOUT the user flag while the user's Withdraw stands: refused, loudly (reviewer c/c_host.js)
+    world(); var host = engine('host'); host.trading.loadKey('minima');
+    host.maker.saveConfig(MANUAL, LADDER, noop); host.maker.publish(BAL, noop, true);
+    host.maker.tombstone(BAL, noop, null, true);                 // the host adopted the new Withdraw contract…
+    var perr = 'no callback', nb2 = shared.book.length;
+    host.maker.publish(BAL, function (e) { perr = e ? e.message : null; });   // …but its Publish forgot the flag
+    T.eq('0.1.88 (2): publish() without user after a user Withdraw refuses; nothing is posted, the key stays set',
+        [perr, shared.book.length - nb2, last().live, shared.kv.maker_off_minima, liveOf(host.maker.currentOrder())],
+        ['Not published: this market was withdrawn by you; press Publish to bring it back', 0, false, '1', false]);
+    perr = 'no callback'; host.maker.publish(BAL, function (e) { perr = e ? e.message : null; }, true);
+    T.eq('0.1.88 (2): the user\'s own Publish (user = true) still brings it back', [perr, last().live, shared.kv.maker_off_minima, liveOf(host.maker.currentOrder())], [null, true, '', true]);
+    T.eq('0.1.88 (2): no keep-alive pass in any scenario above tripped the refusal (or any other error)', kaErrs, []);
+
+    // (4) a user-off key that could not be written is an error, never success
+    function kvFails(A, re) { var real = A.mds.kvSet; A.mds.kvSet = function (k, v, cb) { if (re.test(k)) return cb && cb(new Error('sql failed: disk full')); real(k, v, cb); }; return function () { A.mds.kvSet = real; }; }
+    world(); one = engine('desktop'); one.trading.loadKey('minima');
+    one.maker.saveConfig(MANUAL, LADDER, noop); one.maker.publish(BAL, noop, true);
+    var r4 = kvFails(one, /^maker_off/), w4 = 'no callback';
+    one.maker.tombstone(BAL, function (e) { w4 = e; }, null, true); r4();
+    T.eq('0.1.88 (4): Withdraw whose key write failed: the callback gets the error (offNotRecorded); the tombstone still went out',
+        [w4 && w4.message, !!(w4 && w4.offNotRecorded), last().live, shared.kv.maker_off_minima || ''],
+        ['could not record the withdraw; the market may come back: try again', true, false, '']);
+    one.maker.publish(BAL, noop, true);
+    r4 = kvFails(one, /^maker_rev/); w4 = 'no callback';
+    one.maker.tombstone(BAL, function (e) { w4 = e; }, null, true); r4();
+    T.eq('0.1.88 (4): a failed revision-stamp write is reported too', [w4 && w4.message, !!(w4 && w4.offNotRecorded)], ['could not record the withdraw; the market may come back: try again', true]);
+    one.maker.publish(BAL, noop, true);
+    r4 = kvFails(one, /^maker_off/); var r4b = failSend(one); w4 = 'no callback';
+    one.maker.tombstone(BAL, function (e) { w4 = e; }, null, true); r4(); r4b();
+    T.eq('0.1.88 (4): key write AND send failed: one error naming both', w4 && w4.message,
+        'could not record the withdraw; the market may come back: try again (and the withdraw was not sent: node busy)');
+    one.maker.tombstone(BAL, noop, null, true);
+    r4 = kvFails(one, /^maker_off/); w4 = 'no callback';
+    one.maker.publish(BAL, function (e) { w4 = e; }, true); r4();
+    T.eq('0.1.88 (4): a user Publish whose key could not be cleared says so (it went out; it may be withdrawn again)',
+        [w4 && w4.message, !!(w4 && w4.offNotRecorded), last().live, shared.kv.maker_off_minima],
+        ['your market went out, but the publish could not be recorded, so it may be withdrawn again: press Publish again', true, true, '1']);
+    world(); one = engine('desktop'); one.trading.loadKey('minima');
+    one.maker.saveConfig(MANUAL, LADDER, noop); one.maker.publish(BAL, noop, true);
+    w4 = 'no callback'; one.maker.tombstone(BAL, function (e) { w4 = e; }, null, true);
+    T.eq('0.1.88 (4): every write ok: the Withdraw reports success', w4, null);
 })();
