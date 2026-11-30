@@ -184,7 +184,16 @@ ok('activity: swap card', root().textContent.indexOf('6.5') > -1 && root().textC
     ok('vis: Refund now calls onRefundNow with the swap hash (and not the inspect dialog)', asked === '0xh' && !AX.ui.state.modal);
     sw.status = 'REFUNDED'; sw.vis.refundSent = TX; sw.vis.refunded = true; AX.ui.render();
     ok('vis: refund tx shown IN FULL + Refunded', txt().indexOf('Refund sent: ' + TX) > -1 && txt().indexOf('Refunded') > -1 && !btn());
-    sw.status = 'STARTED'; delete sw.vis; AX.ui.render();
+    // 0.1.78: a lock that never existed (the node refused it) is closed: plain words, the node's own, no deadline, no refund
+    const NOTE = 'the node refused the lock: Insufficient funds.. you only have 95.68826522 require:110.092292';
+    sw.status = 'ERROR'; sw.neverLocked = NOTE;
+    sw.vis = { blocks: true, respondBy: 10, refundAt: 20, steps: [], timedOut: true, notice: null, refundSent: '', refunded: false };
+    AX.ui.render();
+    ok('never locked: the card says nothing was locked, and why, in the node\'s words',
+        txt().indexOf('Never locked — nothing was locked, so there is nothing to refund. Why: ' + NOTE + '.') > -1);
+    ok('never locked: shown as "never locked", not waiting', txt().indexOf('never locked') > -1 && txt().indexOf('waiting') < 0 && txt().indexOf('Maker must respond by') < 0);
+    ok('never locked: no refund line and no Refund now button', txt().indexOf('Refund opens') < 0 && !btn());
+    sw.status = 'STARTED'; delete sw.vis; delete sw.neverLocked; AX.ui.render();
 })();
 
 // currency re-theme flips data-ccy → accent

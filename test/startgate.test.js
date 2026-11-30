@@ -264,7 +264,9 @@
         wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
         res = null;
         E.startSell(maker, '1.5', 'USDT', '1.485', false, function (e, h) { res = { e: e, h: h }; });
-        T.ok('notice: a sell is not gated on it', res && !res.e && res.h === HASH && cmds.length === 0 && gets.length === 0);
+        // (0.1.78: the only command a sell sends first is the sendable read of the token it sells — never the MINIMA notice reads)
+        T.ok('notice: a sell is not gated on it', res && !res.e && res.h === HASH && gets.length === 0
+            && JSON.stringify(cmds) === JSON.stringify(['balance tokenid:' + AX.trading.active().tokenId]));
         restore();
         wire(rpc(0n, gp), { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
         res = buy();
