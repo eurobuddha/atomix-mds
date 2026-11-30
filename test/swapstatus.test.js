@@ -64,7 +64,9 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         stub(H, 'myFreeCoins', function (tok, cb) { cb(coinsReply.e, coinsReply.coins); });
         var hung = [];
         stub(H, 'lockFromCoins', function (args, cb) { hung.push(cb); });
-        function run(h) { var done = false; R.processIncomingBuy(h, 100, NOW, function () { done = true; }); return done; }
+        // 0.1.84: each run is its own poll (a new block), so the per-poll decline-record budget (N4) never spans scenarios
+        var runBlock = 100;
+        function run(h) { var done = false; R.processIncomingBuy(h, ++runBlock, NOW, function () { done = true; }); return done; }
         function declined(h) { return evsOf(h, DB.EV_DECLINED).map(function (e) { return e.note; }); }
         function tell(h) { R._takerOf()[DB.norm(h)] = taker.publicId(); }
 
@@ -117,6 +119,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
 
         // notice cap: at most 3 per hash, across distinct reasons
         var hC = H32('c1'); tell(hC); var before = sent.length;
+        run(H32('c0'));   // a new poll before the direct calls below (no contract: nothing recorded)
         for (var i = 0; i < 5; i++) R.recordDecline(hC, 'reason ' + i, false);
         T.eq('cap: 5 distinct reasons → 5 events', declined(hC).length, 5);
         T.eq('cap: …but only 3 notices', sent.length - before, R.MAX_NOTICES_PER_HASH);

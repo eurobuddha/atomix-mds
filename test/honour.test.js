@@ -32,7 +32,7 @@
     stub(AX.mds, 'kvDel', function (k, cb) { delete kv[k]; cb && cb(null); });
     stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, evsOf(h, ev).length > 0); });
     stub(DB, 'getEvents', function (h, cb) { cb(null, evsOf(h).slice().reverse()); });
-    stub(DB, 'logEvent', function (h, ev, t, a, note, cb) { evs.push({ hash: DB.norm(h), event: ev, note: note, date: ++tick }); cb && cb(null); });
+    stub(DB, 'logEvent', function (h, ev, t, a, note, cb) { evs.push({ hash: DB.norm(h), event: ev, token: t, note: note, date: ++tick }); cb && cb(null); });
     stub(DB, 'getSwap', function (h, cb) { cb(null, swaps[DB.norm(h)] || null); });
     stub(DB, 'upsertSwap', function (s, cb) { swaps[DB.norm(s.hash)] = s; cb && cb(null); });
     stub(DB, 'deleteSwap', function (h, cb) { delete swaps[DB.norm(h)]; cb && cb(null); });
@@ -89,7 +89,10 @@
         for (var t = 2447566; t <= 2447590; t += 2) poll(t, [L1, L2, L3, L4]);
         T.eq('incident: ALL FOUR locks answered, each exactly once', [answered(L1), answered(L2), answered(L3), answered(L4)], [1, 1, 1, 1]);
         T.eq('incident: no decline recorded, no "not answered" notice', [evs.filter(function (e) { return e.event === DB.EV_DECLINED; }).length, declNotes().length], [0, 0]);
-        T.eq('incident: the history is gone once 12 blocks are behind the tip', MK.replacedOrders().length, 0);
+        // 0.1.84 (item 9): kept HONOUR_GRACE_BLOCKS + HONOUR_KEEP_BLOCKS (12 + 60) after the replace, then gone
+        T.eq('incident: the history is still held 12 blocks after the replace (item 9: kept 12 + 60)', MK.replacedOrders().length, 2);
+        poll(2447565 + 72); T.eq('incident: O2 is still held at replacedAtBlock + 72', MK.replacedOrders().length, 1);
+        poll(2447565 + 73); T.eq('incident: the history is gone once 12 + 60 blocks are behind the tip', MK.replacedOrders().length, 0);
 
         // ---- the same chain, but the maker sees all four only after O3, in an unlucky order (lock 2 before lock 1) ----
         reset();
@@ -108,7 +111,7 @@
         poll(1000); pub(O1); poll(1100); pub(O2);                                 // O1 replaced at 1100
         var late = lock('b1', 1113, '14.7015');                                  // created 1113 > 1100 + 12
         poll(1113, [late]); poll(1114, [late]);
-        var WHY = "Not answered: this lock pays 14.7015 USDT for 5000 MINIMA (0.0029403 each), above this maker's bids, current (top 0.0029105999999999997) or replaced within the last 12 blocks.";
+        var WHY = "Not answered: this lock pays 14.7015 USDT for 5000 MINIMA (0.0029403 each), above this maker's bids, current (top 0.0029105999999999997) or replaced at most 12 blocks before this lock was created.";
         T.eq('late lock: not answered', answered(late), 0);
         T.eq('late lock: ONE decline event with the reason, however often it is seen', evsOf(late.state['5'], DB.EV_DECLINED).map(function (e) { return e.note; }), [WHY]);
         T.eq('late lock: the host is notified once, with the full hashlock', declNotes(), ['Lock not answered: ' + WHY + ' Hashlock: ' + late.state['5']]);
@@ -118,13 +121,14 @@
         T.eq('created-block rule: a lock created at replacedAtBlock + 13 is not honoured, even while the entry is held', answered(lock('b2', 1113, '14.7015')), 0);
         poll(1112, [lock('b3', 1112, '14.7015')]);
         T.eq('created-block rule: created at replacedAtBlock + 12 is honoured', answered(lock('b3', 1112, '14.7015')), 1);
-        // no tip known yet when the replacing publish ran (a fresh start): the next tip seen becomes replacedAtBlock
+        // 0.1.84 (N2, reviewer R3): no tip known yet when the replacing publish ran (a fresh start) → never remembered. 0.1.83
+        // completed the entry with the next tip seen, which can be arbitrarily later than the real replace
         reset(); pub(O1); pub(O2);
-        T.eq('no tip at replace time: the entry waits (not usable yet)', MK.replacedOrders().length, 0);
-        poll(8000);
-        T.eq('no tip at replace time: the next tip seen is its replacedAtBlock', MK.replacedOrders().map(function (h) { return h.replacedAtBlock; }), [8000]);
-        var pend = lock('b4', 8005, '14.7015'); poll(8006, [pend]);
-        T.eq('no tip at replace time: an O1-priced lock created inside the grace from that tip is answered', answered(pend), 1);
+        T.eq('no tip at replace time: nothing is remembered', MK.replacedOrders().length, 0);
+        poll(900000);
+        T.eq('no tip at replace time: a later tip does not create an entry', MK.replacedOrders().length, 0);
+        var pend = lock('b4', 900010, '14.7015'); poll(900011, [pend]);
+        T.eq('no tip at replace time (R3): an O1-priced lock created long after is NOT answered', answered(pend), 0);
 
         // ======================= withdrawing / stopping clears the history: an old-price lock INSIDE the grace is not answered =======================
         var stopN = 0;
@@ -175,7 +179,8 @@
         PEG.pegOutdated = undo.pop()[2];
         poll(4006, [oldP, newP]);
         T.eq('decline then later accept: once the price is current both are answered (the decline row blocks nothing)', [answered(oldP), answered(newP)], [1, 1]);
-        T.eq('decline then later accept: still one decline event per hash, one notify each', [evsOf(oldP.state['5'], DB.EV_DECLINED).length, declNotes().length], [1, 2]);
+        // 0.1.84 (N4): the second "not answered" notification in the same minute is held back (counted into the next)
+        T.eq('decline then later accept: still one decline event per hash; one notify (the second held by the 60 s throttle)', [evsOf(oldP.state['5'], DB.EV_DECLINED).length, evsOf(newP.state['5'], DB.EV_DECLINED).length, declNotes().length], [1, 1, 1]);
 
         // ======================= exposure bound: a replaced level is filled at most once in total =======================
         reset(); poll(5000); pub([0.003]); var cur1 = lock('e1', 5001, '9', 3000); poll(5002, [cur1]);   // filled while CURRENT
@@ -190,9 +195,118 @@
         T.eq('keep-alive with the same ladder: nothing added to the history', MK.replacedOrders().length, 0);
         pub([0.0029]); poll(5103); var f2 = lock('f2', 5104, '15', 5000); poll(5105, [f2]);
         T.eq('exposure: a level filled before an unchanged keep-alive is still full once replaced', answered(f2), 0);
-        // at most 4 replaced orders are kept
-        reset(); poll(5200); pub([0.0030]); pub([0.0031]); pub([0.0032]); pub([0.0033]); pub([0.0034]); pub([0.0035]);
-        T.eq('history keeps the last 4 replaced orders, newest first', MK.replacedOrders().map(function (h) { return h.order.pairs.USDT.bids[0].p; }), [0.0034, 0.0033, 0.0032, 0.0031]);
+        // at most 12 replaced orders are kept (0.1.84: was 4)
+        reset(); poll(5200); for (var q = 30; q <= 43; q++) pub([q / 10000]);
+        T.eq('history keeps the last 12 replaced orders, newest first', MK.replacedOrders().map(function (h) { return h.order.pairs.USDT.bids[0].p; }),
+            [0.0042, 0.0041, 0.004, 0.0039, 0.0038, 0.0037, 0.0036, 0.0035, 0.0034, 0.0033, 0.0032, 0.0031]);
+
+        // ======================= 0.1.84 (review of 0.1.83) =======================
+        var BAL = { minima: 1000000, usdt: 1000000 }, PEGCFG = { pegEnable: true, step: 1, size: 5000, levels: 4, reprice: 1 };
+        function hist() { return MK.replacedOrders().map(function (h) { return [h.replacedAtBlock, h.order.pairs.USDT.bids[0].p]; }); }
+        // ---- B2 (reviewer R1): the jump / outdated-MEXC gate is not undone by the history once the maker re-prices ----
+        function crash(move) {
+            reset(); MK.saveConfig(PEGCFG, null, noop); PEG._setPrice(0.00300);
+            poll(5000); MK.publish(BAL, noop);
+            var A = MK.currentOrder(), r = { A: A };
+            PEG._setPrice(0.00300 * (1 - move));
+            r.outdated = PEG.pegOutdated();
+            r.J1 = lock('71', 5003, (5000 * A.pairs.USDT.bids[0].p).toFixed(6));   // sold into the pre-move top bid
+            poll(5004, [r.J1]); r.whileGated = answered(r.J1);
+            MK._setLastPublish(0); MK.keepAlive(BAL, noop);                         // the maker re-prices at the new mid (tip 5004)
+            r.hist = hist();
+            r.J2 = lock('72', 5010, (5000 * A.pairs.USDT.bids[1].p).toFixed(6));   // created AFTER the re-price, on pre-move level 2
+            poll(5005, [r.J1]); poll(5011, [r.J1, r.J2]); poll(5054, [r.J1, r.J2]);   // ... and judged 50 blocks after the replace
+            r.after = [answered(r.J1), answered(r.J2)];
+            return r;
+        }
+        var cr = crash(0.06);
+        T.eq('B2 (R1): a 6 % move outdates the applied mid; nothing is answered while gated', [cr.outdated, cr.whileGated], [true, 0]);
+        T.eq('B2 (R1): the outdated order does NOT enter the history when the maker re-prices (0.1.83: it did)', cr.hist, []);
+        T.eq('B2 (R1): locks on the pre-move price are not answered after the re-price, nor 50 blocks later', cr.after, [0, 0]);
+        var calm = crash(0.013);
+        T.eq('B2 control: a 1.3 % move (no gate) keeps the replaced order, and a lock inside the grace is answered 50 blocks later (item 9)',
+            [calm.outdated, calm.hist.length, calm.after[0]], [false, 1, 1]);
+        // jumpPending at publish time clears too (a manual ladder: the gate is market-wide)
+        reset(); poll(5100); pub(O1); poll(5102);
+        stub(PEG, 'jumpPending', function () { return true; }); pub(O2); PEG.jumpPending = undo.pop()[2];
+        var jp = lock('73', 5103, '14.7015'); poll(5104, [jp]); poll(5152, [jp]);
+        T.eq('B2: an order replaced while a price jump is pending is never history', [MK.replacedOrders().length, answered(jp)], [0, 0]);
+
+        // ---- N1 (reviewer R2): the page's Withdraw (seen here as peg_state.withdrawn), then the service re-publishes ----
+        function pageWithdraw(id, withPoll) {
+            reset(); MK.saveConfig(PEGCFG, null, noop); PEG._setPrice(0.00300);
+            poll(6000); MK.publish(BAL, noop);
+            var top = MK.currentOrder().pairs.USDT.bids[0].p;
+            var st = JSON.parse(kv['peg_state_minima']); st.withdrawn = true; kv['peg_state_minima'] = JSON.stringify(st);
+            MK.loadConfig(noop);                                                     // the service's reloadShared
+            if (withPoll) poll(6001);
+            PEG._setPrice(0.00296); MK.keepAlive(BAL, noop);                         // pre-existing (reported): it re-publishes
+            var W = lock(id, 6005, (5000 * top).toFixed(6));
+            poll(6006, [W]); poll(6052, [W]);
+            return [hist(), answered(W)];
+        }
+        T.eq('N1 (R2): the withdrawn order never enters the history; a lock on it is not answered, now or 50 blocks later', pageWithdraw('74', true), [[], 0]);
+        T.eq('N1 (R2): the same with no responder pass between the Withdraw and the re-publish', pageWithdraw('75', false), [[], 0]);
+        // ---- N1 (reviewer R4): host PAUSE, resume, re-price ----
+        reset(); poll(7000); pub(O1);
+        paused = true; poll(7001); poll(7002);
+        var Pz = lock('76', 7002, '14.7015'); poll(7003, [Pz]);
+        paused = false; poll(7004); pub(O2);
+        poll(7005, [Pz]); poll(7054, [Pz]);
+        T.eq('N1 (R4): the pre-pause order is not history after resume + re-price; a lock made during the pause is not answered, now or 50 blocks later',
+            [hist(), answered(Pz)], [[], 0]);
+
+        // ---- item 9: a SELL lock created inside the grace is answered however late the maker gets to it (timelock gate only) ----
+        reset(); poll(8000); pub(O1); poll(8002); pub(O2);                      // O1 replaced at 8002
+        var K1 = lock('81', 8014, '14.7015'), K2 = lock('82', 8015, '14.7015');   // created at replaced + 12 / + 13
+        poll(8052, [K2, K1]);
+        T.eq('item 9: judged 50 blocks after the replace, a lock created at replaced + 12 is answered; at + 13 it is not', [answered(K1), answered(K2)], [1, 0]);
+        reset(); poll(8000); pub(O1); poll(8002); pub(O2); var K3 = lock('83', 8010, '14.7015'); poll(8074, [K3]);
+        T.eq('item 9: still answered at replaced + 12 + 60', answered(K3), 1);
+        reset(); poll(8000); pub(O1); poll(8002); pub(O2); var K4 = lock('84', 8010, '14.7015'); poll(8075, [K4]);
+        T.eq('item 9: the entry is gone at replaced + 12 + 60 + 1', [answered(K4), MK.replacedOrders().length], [0, 0]);
+        reset(); poll(8000); pub(O1); poll(8002); pub(O2); var K5 = lock('85', 8010, '14.7015'); K5.state['3'] = String(8010 + 80); poll(8020, [K5]);
+        T.eq('item 9: the timelock gate still decides "too late" (70 blocks left < 72)', [answered(K5), evsOf(K5.state['5'], DB.EV_DECLINED).map(function (e) { return e.token; })], [0, ['close']]);
+        // a BUY lock keeps the judge-time rule: the tip must be within the grace (its notice coin can be posted in advance)
+        H.ETH_FIRST_PAUSED = true;
+        reset(); poll(7000); pub([], [0.0031, 0.0032]); poll(7002); pub([], [0.0032, 0.0033]);
+        var bTip = buyCase('86', 7005, '15.5'); R.processIncomingBuy(bTip, 7014, NOW, noop);
+        T.eq('item 9 buy: judged at the tip replaced + 12 → answered', buys.indexOf(bTip) >= 0, true);
+        reset(); poll(7000); pub([], [0.0031, 0.0032]); poll(7002); pub([], [0.0032, 0.0033]);
+        var bLateTip = buyCase('87', 7005, '15.5'); R.processIncomingBuy(bLateTip, 7015, NOW, noop);
+        T.eq('item 9 buy: notice inside the grace but judged at replaced + 13 → not answered (the entry is still held)', [buys.indexOf(bLateTip) >= 0, MK.replacedOrders().length], [false, 1]);
+
+        // ---- B3, buy side: an overlapping pass never starts a second Minima counter-leg for one hash ----
+        reset(); poll(7100); pub([], [0.0031]);
+        var heldCoins = [], realCoins = H.myFreeCoins;
+        H.myFreeCoins = function (t, cb) { heldCoins.push(cb); };
+        var bh = buyCase('88', 7100, '15.5');
+        R.processIncomingBuy(bh, 7101, NOW, noop); R.processIncomingBuy(bh, 7101, NOW, noop);
+        T.eq('B3 buy: the second pass does not start while the first holds the hash (0.1.83: both did)', heldCoins.length, 1);
+        heldCoins.forEach(function (cb) { cb(null, [{ coinid: '0xC0', tokenamount: '100000' }]); });
+        H.myFreeCoins = realCoins;
+        T.eq('B3 buy: one Minima counter-leg', buys.filter(function (x) { return x === bh; }).length, 1);
+        H.ETH_FIRST_PAUSED = ethFirstWas;
+
+        // ---- N4: dust locks naming my key cannot flood: 10 records per poll, one notification a minute with a count ----
+        reset(); poll(9000); pub(O1);
+        var clock = 1e12; R._setNow(function () { return clock; });
+        var dust = []; for (var d = 0; d < 15; d++) dust.push(lock('d' + d.toString(16), 9000, '14.9'));
+        poll(9001, dust);
+        T.eq('N4: one poll records at most 10 declines and notifies once', [evs.filter(function (e) { return e.event === DB.EV_DECLINED; }).length, declNotes().length], [10, 1]);
+        poll(9002, dust);
+        T.eq('N4: the rest are recorded on the next poll, still no second notification inside the minute', [evs.filter(function (e) { return e.event === DB.EV_DECLINED; }).length, declNotes().length], [15, 1]);
+        clock += 61000; var lone = lock('e0', 9003, '14.9'); poll(9003, [lone]);
+        T.ok('N4: the next notification a minute later counts those held back, and names its hashlock in full',
+            declNotes().length === 2 && declNotes()[1].indexOf('Hashlock: ' + lone.state['5'] + ' (14 more locks were not answered since the last notice; each is in the node log.)') > 0);
+        R._setNow(Date.now);
+        // first run: a lock already past answering when this process first looks is recorded, not notified
+        reset(); pub(O1);
+        var stale = lock('e1', 9500, '14.256'); stale.state['3'] = String(9500 + 60);
+        R.onSellTake(stale, 9510, noop);
+        T.eq('N4: first pass, a lock already too close → recorded, no notification', [evsOf(stale.state['5'], DB.EV_DECLINED).length, declNotes().length], [1, 0]);
+        var later = lock('e2', 9511, '14.256'); later.state['3'] = String(9512 + 70); poll(9512, [later]);
+        T.eq('N4: a later too-close lock is notified', declNotes().length, 1);
 
         // ======================= OTC locks never use the history =======================
         reset(); poll(5300); pub(O1); poll(5302); pub(O2);

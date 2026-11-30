@@ -188,8 +188,81 @@
         AX.eth.signLegacyTx = savedSign2;
     }
 
+    // 8) 0.1.84 (review of 0.1.83, B1): an unknown-outcome nonce is a possible GAP. Its signed bytes are kept and
+    //    re-broadcast first at the next send; the next send signs above it only once those bytes are in a pool; the heal
+    //    clock never restarts; and a refusal that proves the endpoint did not take the tx is "not sent", not "unknown".
+    function runGap() {
+        var savedSign3 = AX.eth.signLegacyTx, signed = [], k = 0, t = 5000000;
+        AX.eth.signLegacyTx = function (tx) { signed.push(tx.nonce); k++; return '0x' + ('0000' + tx.nonce.toString(16)).slice(-4) + ('0000' + k.toString(16)).slice(-4); };   // distinct bytes per signing
+        ETX._setNow(function () { return t; });
+        var pending = 7, mode = [], sent = [];
+        var rpc = { url: 'u', getTransactionCount: function (a, cb) { cb(null, BigInt(pending)); }, gasPrice: function (cb) { cb(null, 1000000000n); },
+            baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
+            sendRawTransaction: function (raw, cb) {
+                sent.push(raw);
+                var m = mode.shift() || 'ok';
+                if (m === 'ok') return cb(null, '0x' + 'ee'.repeat(32));
+                var e = new Error('eth_sendRawTransaction failed on all RPCs: ' + m);
+                e.rejectedByAll = m === 'lost' ? null : [m, m, m];
+                cb(e);
+            } };
+        function send(out) { ETX.send(rpc, PRIV, '0xGAP', 1, '0xTo', '0xdata', 0n, 100000n, function (e, hsh) { out.push(e ? e : hsh); }); }
+        try {
+            // (a) the reviewer's endpoint refusals: none of them took the tx → notSent, the nonce is NOT skipped
+            ETX.resetAll(); signed = [];
+            var refusals = ['rate limit exceeded', 'nonce too high', 'tx fee (1.20 ether) exceeds the configured cap (1.00 ether)', 'Too Many Requests',
+                'the method eth_sendRawTransaction does not exist/is not available', 'intrinsic gas too low', 'exceeds block gas limit', 'rlp: malformed'];
+            var outA = [];
+            refusals.forEach(function (m) { mode = [m]; t += 50000; send(outA); });
+            T.eq('B1 (a): every proven refusal is notSent (0.1.83: "unknown", a new nonce each time)', outA.map(function (e) { return !!(e && e.notSent); }), refusals.map(function () { return true; }));
+            mode = []; var okA = []; send(okA);
+            T.eq('B1 (a): no nonce was skipped: the next good send signs 7', [signed[signed.length - 1], typeof okA[0]], [7, 'string']);
+            ETX.resetAll(); signed = []; mode = ['already known']; var kn = []; send(kn);
+            T.ok('B1 (a): "already known" stays possibly sent (unknown, nonce kept)', kn[0] && !kn[0].notSent && kn[0].nonce === 7);
+
+            // (b) the reviewer's case: one answer lost, the tx never reached a node; then two more sends
+            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            var outB = []; mode = ['lost']; send(outB);
+            var lostRaw = sent[0];
+            t += 20000; mode = []; send(outB);
+            T.eq('B1 (b): the next send RE-BROADCASTS the lost bytes first, then signs 8 (the gap is filled)', [sent[1] === lostRaw, signed, typeof outB[1]], [true, [7, 8], 'string']);
+            pending = 9; t += 20000; send(outB);
+            T.eq('B1 (b): once the chain is past it the lost tx is not sent again', [sent.length, signed[2]], [4, 9]);
+
+            // (c) the re-broadcast does not go in either: refuse to sign above the gap; heal STALE_MS after the FIRST failure
+            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            var outC = [], t0 = t; mode = ['lost']; send(outC);
+            t = t0 + 50000; mode = ['lost']; send(outC);
+            t = t0 + 100000; mode = ['Too Many Requests']; send(outC);
+            T.eq('B1 (c): nothing new is signed above a gap that did not fill (0.1.83 signed 8, 9 "OK" behind it)', signed, [7]);
+            T.ok('B1 (c): the refusal is ETH_GAP, notSent, names the gapped tx in full', outC[1] && outC[1].gap && outC[1].notSent && /ETH_GAP: .*nonce 7, tx 0x[0-9a-f]{64}\)/.test(outC[1].message));
+            t = t0 + ETX.STALE_MS; mode = ['lost']; send(outC);
+            T.eq('B1 (c): the repeated failures did not restart the heal clock: at first failure + STALE_MS the slot is re-used', [signed, typeof outC[3]], [[7, 7], 'string']);
+
+            // (d) the re-broadcast is answered "nonce too low" everywhere: the slot is spent, sign above it
+            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            var outD = []; mode = ['lost']; send(outD);
+            t += 10000; mode = ['nonce too low']; send(outD);
+            T.eq('B1 (d): the gapped slot was spent meanwhile → dropped, the send signs 8', [signed, typeof outD[1]], [[7, 8], 'string']);
+
+            // (e) "already known" on the re-broadcast means it is in a pool: sign above it
+            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            var outE = []; mode = ['lost']; send(outE);
+            t += 10000; mode = ['already known']; send(outE);
+            T.eq('B1 (e): re-broadcast "already known" → fine, the send signs 8', [signed, typeof outE[1]], [[7, 8], 'string']);
+
+            // (f) the heal clock (syncAtMs) is not restarted by a taken slot: 0.1.83 set it to now on every failure
+            ETX.resetAll(); signed = []; pending = 7;
+            var outF = [], t1 = t; mode = []; send(outF);                       // 7 ok, next 8, pending stays 7 (lagging)
+            t = t1 + 60000; mode = ['nonce too low']; send(outF);               // 8 refused as taken → skipped (next 9)
+            t = t1 + ETX.STALE_MS; mode = []; send(outF);
+            T.eq('B1 (f): a skipped slot does not postpone the heal: at STALE_MS after the last sync the send heals to pending', signed, [7, 8, 7]);
+        } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); }
+    }
+
     run();
     runAsync();
     runLock();
+    runGap();
 })();
 

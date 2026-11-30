@@ -14,7 +14,7 @@
 
     // ---------- the fake Ethereum node ----------
     var meta = {}, lastHash = null, node;
-    function freshNode() { node = { mined: 100, pool: {}, contracts: {}, landed: {}, sent: {}, plan: [], maxPending: 99, lag: 0, tries: {}, staleEp: null, primaryLags: false }; }
+    function freshNode() { node = { mined: 100, pool: {}, contracts: {}, landed: {}, sent: {}, plan: [], maxPending: 99, lag: 0, tries: {}, staleEp: null, primaryLags: false, young: 0, tags: [] }; }
     var rpc = {
         endpoints: ['https://a.example', 'https://b.example', 'https://c.example'],
         latestBlockTimestamp: function (cb) { cb(null, Math.floor(t / 1000)); },
@@ -39,8 +39,14 @@
         },
         callOn: function (ep, method, params, cb) {
             if (method === 'eth_getBlockByNumber') return cb(null, { number: '0x3e8' });
-            if (method === 'eth_getTransactionCount') return cb(null, '0x' + (ep === node.staleEp ? node.mined - 1 : node.mined).toString(16));
+            if (method === 'eth_getTransactionCount') {
+                node.tags.push(params[1]);
+                // young: the block the last slot was spent in — below it the account nonce still reads one lower (0.1.84 N6)
+                var below = node.young && parseInt(params[1], 16) < node.young;
+                return cb(null, '0x' + (ep === node.staleEp || below ? node.mined - 1 : node.mined).toString(16));
+            }
             if (method === 'eth_call') {
+                node.tags.push(params[1]);
                 var cid = '0x' + params[0].data.slice(-64);
                 return cb(null, '0x' + (node.contracts[cid.toLowerCase()] ? '0'.repeat(24) + ME.slice(2) : '0'.repeat(64)) + '0'.repeat(704));
             }
@@ -64,7 +70,8 @@
     stub(DB, 'getEvents', function (h, cb) { cb(null, evsOf(h).slice().reverse()); });
     stub(DB, 'logEvent', function (h, ev, tok, a, note, cb) { evs.push({ hash: DB.norm(h), event: ev, token: tok, amount: a, note: note, date: ++tick }); cb && cb(null); });
     stub(DB, 'getSwap', function (h, cb) { cb(null, swaps[DB.norm(h)] || null); });
-    stub(DB, 'upsertSwap', function (s, cb) { swaps[DB.norm(s.hash)] = JSON.parse(JSON.stringify(s)); cb && cb(null); });
+    // as swapdb: `created` stamped when the row is written (same clock as the events' dates, so lastTry can order them)
+    stub(DB, 'upsertSwap', function (s, cb) { var c = JSON.parse(JSON.stringify(s)); c.created = c.created || ++tick; swaps[DB.norm(s.hash)] = c; cb && cb(null); });
     stub(DB, 'deleteSwap', function (h, cb) { delete swaps[DB.norm(h)]; cb && cb(null); });
     stub(DB, 'setSwapStatus', function (h, st, cb) { if (swaps[DB.norm(h)]) swaps[DB.norm(h)].status = st; cb && cb(null); });
     stub(EO, 'ensureAllowance', function (o, tok, need, cb) { cb(null, true); });
@@ -167,11 +174,112 @@
             [swaps[h(close)].status, evsOf(h(close), DB.EV_NEVER_LOCKED).length, node.sent[h(close)] || 0], [DB.ST_ERROR, 1, 0]);
         T.ok('lost tx, too late: the evidence names both endpoints', /a\.example.*b\.example/.test(evsOf(h(close), DB.EV_NEVER_LOCKED)[0].note));
 
-        // ===== a refusal that never clears: bounded retries, the reason said once =====
+        // ===== a refusal that never clears (0.1.84 N3): never abandoned while the lock leaves time; backs off; gives up once =====
+        function declKinds(c) { return evsOf(h(c), DB.EV_DECLINED).map(function (e) { return e.token; }); }
+        function lockNotes() { return notes.filter(function (n) { return /^Lock not answered/.test(n); }); }
         reset(); node.maxPending = 0;
         for (var p = 0; p < 10; p++) poll(501 + p, [A]);
-        T.eq('always refused: tried MAX_UNSENT_TRIES times, then left (the reason said once, one notify)',
-            [node.tries[h(A)], evsOf(h(A), DB.EV_DECLINED).length, notes.filter(function (n) { return /^Lock not answered/.test(n); }).length, !!swaps[h(A)]], [6, 1, 1, false]);
+        T.eq('always refused (N3): polls a minute apart are all tries (0.1.83 stopped at 6), the reason said once, one notify, no row',
+            [node.tries[h(A)], declKinds(A), lockNotes().length, !!swaps[h(A)]], [10, ['retry'], 1, false]);
+        reset(); node.maxPending = 0;
+        function pollAt(tip, ms) { t += ms; R.onSellTake(A, tip, noop); }
+        pollAt(501, 20000); pollAt(502, 20000); pollAt(503, 20000);
+        T.eq('backoff (N3): the first ' + R.UNSENT_FAST_TRIES + ' not-sent tries run on every poll', node.tries[h(A)], 3);
+        pollAt(504, 20000); pollAt(505, 20000);
+        T.eq('backoff (N3): then not again inside a minute of the last try', node.tries[h(A)], 3);
+        pollAt(506, 21000);
+        T.eq('backoff (N3): …and again once a minute has passed', node.tries[h(A)], 4);
+        pollAt(500 + 144 - 71, 61000);
+        T.eq('give-up (N4): when the lock leaves under CP_BLOCKS_CHECK, the final reason is recorded once more (retry → gaveup), told once',
+            [node.tries[h(A)], declKinds(A), lockNotes().length], [4, ['retry', 'gaveup'], 2]);
+        T.ok('give-up: the final reason names the tries and the last refusal', /gave up\. The USDT counter-leg was not sent after 4 tries \(last: .*insufficient funds/.test((evsOf(h(A), DB.EV_DECLINED)[1] || {}).note));
+        pollAt(500 + 144 - 70, 61000);
+        T.eq('give-up: said once', [declKinds(A).length, lockNotes().length], [2, 2]);
+
+        // ===== B1 (review of 0.1.83, reviewer D2): a lost answer that never reached a node, then another lock in the same poll =====
+        // 0.1.83 signed B above the gap and reported it sent: neither ever mined. Now B's send first re-broadcasts A's bytes.
+        reset();
+        var G1 = lock('c1', 500), G2 = lock('c2', 500);
+        node.plan = ['lost-dropped'];
+        poll(501, [G1, G2]);
+        mine();
+        T.eq('gap (B1): the lost tx is re-broadcast before the next send; both contracts land, no gap left',
+            [node.landed[h(G1)] || 0, node.landed[h(G2)] || 0, node.mined, Object.keys(node.pool).length], [1, 1, 102, 0]);
+        poll(502, [G1, G2]);
+        T.eq('gap (B1): the first lock reads back on chain → CPTXN_SENT, nothing sent a third time', [evsOf(h(G1), DB.EV_CPSENT).length, node.sent[h(G1)], node.sent[h(G2)]], [1, 1, 1]);
+
+        // ===== B3 (reviewer D1): a re-lock in flight, and a second pass judges the same lock =====
+        function relockInFlight(id, created) {
+            reset();
+            var c = lock(id, created);
+            node.plan = ['lost-dropped'];
+            poll(created + 1, [c]);                               // attempt 1: nonce 100, outcome unknown, never arrived
+            otherInstanceTakes(100); mine();                      // nonce 100 spent by another tx: attempt 1 can never land
+            var held = null, realSend = rpc.sendRawTransaction;
+            rpc.sendRawTransaction = function (raw, cb) { held = function () { realSend(raw, cb); }; };
+            poll(created + 2, [c]);                               // cantLand proves it → re-lock; attempt 2's broadcast hangs
+            rpc.sendRawTransaction = realSend;
+            return { c: c, held: function () { held(); } , was: !!held };
+        }
+        var d1 = relockInFlight('e1', 600);
+        T.eq('in flight (B3): the re-lock is broadcasting, no CPTXN_SENT yet', [d1.was, evsOf(h(d1.c), DB.EV_CPSENT).length], [true, 0]);
+        poll(603, [d1.c]);                                         // an overlapping pass (the service watchdog) 61 s later
+        d1.held(); mine(); mine();
+        T.eq('in flight (B3): ONE newContract for the lock after the dead attempt (0.1.83: two), one contract, one CPTXN_SENT',
+            [node.sent[h(d1.c)], node.landed[h(d1.c)], evsOf(h(d1.c), DB.EV_CPSENT).length], [1, 1, 1]);
+        // a second HOST (no shared reservation; here the reservation has expired): the old attempt's CPTXN_TRY must not be
+        // read for the NEW row (events survive deleteSwap)
+        var d2 = relockInFlight('e2', 700);
+        t += R.INFLIGHT_MAX_MS + 1; R.onSellTake(d2.c, 703, noop);
+        d2.held(); mine(); mine();
+        T.eq('second host (B3): the dead attempt\'s CPTXN_TRY is not read for the new row → no second newContract',
+            [node.sent[h(d2.c)], node.landed[h(d2.c)], evsOf(h(d2.c), DB.EV_CPSENT).length], [1, 1, 1]);
+
+        // B3, the window before the row exists: pass 1 waits on Ethereum chain time, an overlapping pass sees no row yet
+        reset();
+        var V = lock('f3', 1000), heldTs = [], realTs = rpc.latestBlockTimestamp;
+        rpc.latestBlockTimestamp = function (cb) { heldTs.push(cb); };
+        poll(1001, [V]); poll(1002, [V]);
+        rpc.latestBlockTimestamp = realTs;
+        T.eq('in flight before the row (B3): the overlapping pass does not start a second lock', heldTs.length, 1);
+        heldTs.forEach(function (cb) { cb(null, Math.floor(t / 1000)); }); mine();
+        T.eq('in flight before the row (B3): one newContract, one CPTXN_SENT', [node.sent[h(V)], evsOf(h(V), DB.EV_CPSENT).length], [1, 1]);
+
+        // N5: resolve drops only the row it judged — an overlapping pass that already re-locked (a new row) keeps its row
+        reset(); node.plan = ['lost-dropped'];
+        var Z = lock('f4', 1100);
+        poll(1101, [Z]); otherInstanceTakes(100); mine();
+        var heldProof = [], realOn = rpc.callOn;
+        rpc.callOn = function (ep, m, prm, cb) { if (m === 'eth_getBlockByNumber' && !heldProof.length) return heldProof.push(function () { realOn(ep, m, prm, cb); }); realOn(ep, m, prm, cb); };
+        poll(1102, [Z]);                                           // resolve: the can-never-land proof is still being read
+        rpc.callOn = realOn;
+        var nz = JSON.parse(JSON.stringify(swaps[h(Z)])); nz.created = ++tick; swaps[h(Z)] = nz;   // meanwhile another pass wrote its own row
+        heldProof[0]();
+        T.eq('N5: the proof completes but the row is not the one judged → kept, nothing sent', [!!swaps[h(Z)], node.sent[h(Z)] || 0], [true, 0]);
+
+        // ===== N5: a not-sent failure never drops a row another context has recorded CPTXN_SENT for =====
+        reset();
+        var W = lock('f1', 800), realSend5 = rpc.sendRawTransaction;
+        rpc.sendRawTransaction = function (raw, cb) {
+            rpc.sendRawTransaction = realSend5;
+            DB.logEvent(h(W), DB.EV_CPSENT, 'ETH:' + EO.NET.usdt, '3', '0x' + 'ab'.repeat(32), noop);   // the other context won
+            var e = new Error('eth_sendRawTransaction failed on all RPCs'); e.rejectedByAll = ['insufficient funds', 'insufficient funds']; cb(e);
+        };
+        poll(801, [W]);
+        T.eq('N5: the row with a CPTXN_SENT is kept (0.1.83 deleted it)', !!swaps[h(W)], true);
+
+        // ===== N6: the can-never-land proof is read 3 blocks below latest, on both endpoints =====
+        reset(); node.plan = ['lost-dropped'];
+        var Y = lock('f2', 900);
+        poll(901, [Y]); otherInstanceTakes(100); mine();
+        node.young = 999; node.tags = [];                          // the slot was spent in block 999; latest is 1000
+        poll(902, [Y]);
+        T.eq('N6: spent only 1 block below latest → not proven at latest-3, nothing sent again', [node.sent[h(Y)] || 0, evsOf(h(Y), DB.EV_CPSENT).length], [0, 0]);
+        T.eq('N6: the nonce read is pinned to latest-3 (0x3e5)', node.tags, ['0x3e5']);
+        node.young = 997; node.tags = [];
+        poll(903, [Y]);
+        T.eq('N6: spent 3 blocks deep → proven, locked again once', [node.sent[h(Y)], evsOf(h(Y), DB.EV_CPSENT).length], [1, 1]);
+        T.eq('N6: the proof read nonce + contract at latest-3 on two endpoints', node.tags, ['0x3e5', '0x3e5', '0x3e5', '0x3e5']);
 
         T.eq('invariant: no LOCKED row anywhere without CPTXN_SENT or a reason', silentLocked(), []);
     } finally {

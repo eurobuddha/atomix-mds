@@ -42,6 +42,16 @@
             T.eq('0.1.83: a lost answer among refusals → not "refused by all"', [!!e, e && e.rejectedByAll], [true, null]);
         });
 
+        // 0.1.84 (B1): a gateway's rate-limit page (HTTP 429 text, not JSON) is an answer, not a lost one: the request was
+        // turned away before a node took it, so it counts toward "refused by all" (ethtx then treats it as not sent)
+        globalThis.MDS = { net: { POST: function (url, data, cb) {
+            if (url.indexOf('drpc') >= 0) return cb({ response: '<html><head><title>429 Too Many Requests</title></head></html>' });
+            cb({ response: JSON.stringify({ jsonrpc: '2.0', id: 1, error: { message: 'nonce too low' } }) });
+        } } };
+        new R.Rpc('https://ethereum-rpc.publicnode.com').sendRawTransaction('0x00', function (e) {
+            T.ok('0.1.84: a 429 rate-limit page among refusals → still "refused by all"', !!e && !!e.rejectedByAll && e.rejectedByAll.some(function (m) { return /Too Many Requests/.test(m); }));
+        });
+
         // getContract-style eth_call returns raw hex passthrough.
         globalThis.MDS = { net: { POST: function (url, data, cb) { cb({ response: JSON.stringify({ result: '0xabcd' }) }); } } };
         new R.Rpc('https://eth.drpc.org').ethCall('0xTo', '0xdata', function (e, ret) {

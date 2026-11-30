@@ -253,6 +253,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         AX.peg._reset();
         stub(globalThis, 'MDS', { log: function (x) { logs.push(x); } });
         stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, false); });
+        stub(DB, 'getEvents', function (h, cb) { cb(null, []); });   // 0.1.84: sell declines dedup per kind (getEvents)
         stub(DB, 'getSwap', function (h, cb) { cb(null, rows[h] || null); });
         stub(DB, 'upsertSwap', function (sw, cb) { rows[sw.hash] = sw; cb && cb(null); });
         stub(DB, 'deleteSwap', function (h, cb) { delete rows[h]; cb && cb(null); });
