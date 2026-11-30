@@ -28,7 +28,7 @@
             if (kind === 0) H.claim(coin, '0xAB', '0xCD', 'MxADDR', cb);
             else if (kind === 1) H.refund(coin, 'MxADDR', cb);
             else H.lockFromCoins({ coinids: ['0xAB'], totalSelected: '1', amount: '1', requestAmount: '1', reqToken: 'minima',
-                receiverPubkey: '0xAB', ownerEthKey: '0xCD', hashlock: '0xEF', timelockBlock: 1000, otc: 'FALSE', myPubkey: '0xAB', tokenId: '0x00', myAddress: 'MxADDR' }, cb);
+                receiverPubkey: '0xAB', ownerEthKey: '0xCD', hashlock: '0xEF', timelockBlock: 1000, otc: 'FALSE', myPubkey: '0xAB', tokenId: '0x00' }, cb);
         }
         for (var kind = 0; kind < 3; kind++) {
             reset(); operation(kind);

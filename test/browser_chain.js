@@ -87,13 +87,14 @@ ok('AX.boot.init reaches the MDS transport without a sync throw' + (syncThrow ? 
     const MINE = '0x' + 'AB'.repeat(32), OTHER = 'CD'.repeat(32);
     st.ctx = { htlc: { publickey: MINE }, eth: { address: '0x8f3cf7ad23cd3cadbd9735aff958023239c6a063' } };
     A.mds.cmdR = function (c, cb) { cb(new Error('no node')); };   // the ETH derivation: unverifiable, never a halt
-    const appSrc = fs.readFileSync(path.join(ROOT, 'lib/app.js'), 'utf8');
-    ok('page: the identity check runs at boot and on every 90 s poll',
-        /refreshSwaps\(\); checkIdentity\(\);/.test(appSrc) && /setInterval\(function \(\) \{\s*refreshBlock\(\); refreshBalances\(\); refreshEthBalances\(\); checkIdentity\(\);/.test(appSrc));
+    const realNotify = w.MDS.notify; let notified = 0;
+    w.MDS.notify = function () { notified++; };
     IW._reset(); A.ui.render(); A.htlc.loadKeys = function (cb) { cb(null, keyList([OTHER], 1)); };
     A.app._checkIdentity();
-    ok('page: two complete key lists without our key → halted, the wallet-mismatch overlay is on screen with the key in full',
+    ok('page: two complete key lists without our key → halted, the wallet-mismatch banner is on screen with the key in full',
         IW.halted() && root().indexOf('Wallet mismatch — AtomiX halted') >= 0 && root().indexOf(MINE) >= 0);
+    ok('page: the halt raises NO notification here (0.1.81: only service.js notifies, one per halt)', notified === 0);
+    w.MDS.notify = realNotify;
     let reads = 0;
     IW._reset(); A.ui.render(); A.htlc.loadKeys = function (cb) { reads++; cb(null, reads === 1 ? keyList([OTHER], 1) : keyList([OTHER], 2)); };
     A.app._checkIdentity();
@@ -102,6 +103,34 @@ ok('AX.boot.init reaches the MDS transport without a sync throw' + (syncThrow ? 
     A.app._checkIdentity();
     ok('page: our key in the list → no halt', !IW.halted() && root().indexOf('Wallet mismatch') < 0);
     A.htlc.loadKeys = realLoad; A.mds.cmdR = realCmdR; IW._reset();
+}
+
+// 0.1.81: "the identity check runs at boot and on every 90 s poll", BEHAVIOURALLY (it was a regex over app.js): boot with a
+// fake node that answers nothing, capture the page's timers, count identitywatch.check calls.
+{
+    const A = w.AX, IW = A.identitywatch, st = A.ui.state;
+    const saved = { init: A.boot.init, check: IW.check, kvGet: A.mds.kvGet, cmd: A.mds.cmd, cmdR: A.mds.cmdR, sql: A.mds.sql,
+        setInterval: w.setInterval, mdsCmd: w.MDS.cmd, paired: st.paired, ctx: st.ctx };
+    const timers = [], checks = [];
+    const ctxB = { identities: { minima: A.identity.fromSeed('bc-seed', 'minimaswap'), mxusdt: A.identity.fromSeed('bc-seed', 'usdtswap') },
+        eth: { address: '0x8f3cf7ad23cd3cadbd9735aff958023239c6a063', privKey: '0x' + '11'.repeat(32) }, htlc: { publickey: '0x' + 'AB'.repeat(32) } };
+    const silent = function () { };
+    A.mds.cmd = silent; A.mds.cmdR = silent; A.mds.sql = silent; w.MDS.cmd = silent;   // a node that never answers
+    A.mds.kvGet = function (k, d, cb) { cb(k === 'seen_welcome' ? '1' : d); };
+    w.setInterval = function (fn, ms) { timers.push({ fn: fn, ms: ms }); return timers.length; };
+    IW.check = function (ctx, cb, quiet) { checks.push({ ctx: ctx, quiet: quiet }); if (cb) cb(); };
+    A.boot.init = function (cb) { cb(null, ctxB); };
+    st.paired = false; st.bootError = null;
+    let threw = null;
+    try { A.app.start(); } catch (e) { threw = e.message; }
+    const poll = timers.filter(t => t.ms === 90000);
+    ok('page boot: identity checked once at boot, quietly, with the booted context' + (threw ? ' (threw: ' + threw + ')' : ''),
+        !threw && checks.length === 1 && checks[0].ctx === ctxB && checks[0].quiet === true);
+    ok('page boot: exactly one 90 s poll timer', poll.length === 1);
+    if (poll.length) { poll[0].fn(); poll[0].fn(); }
+    ok('page poll: every 90 s tick checks the identity again', checks.length === 3);
+    A.boot.init = saved.init; IW.check = saved.check; A.mds.kvGet = saved.kvGet; A.mds.cmd = saved.cmd; A.mds.cmdR = saved.cmdR;
+    A.mds.sql = saved.sql; w.setInterval = saved.setInterval; w.MDS.cmd = saved.mdsCmd; st.paired = saved.paired; st.ctx = saved.ctx;
 }
 
 console.log('\n' + (fail === 0 ? '✅ BROWSER CHAIN PASS' : '❌ BROWSER CHAIN FAIL') + ` — ${pass} passed, ${fail} failed`);

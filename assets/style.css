@@ -188,6 +188,8 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .dlgline.accent { color: var(--accent); font-weight: 700; font-size: 13px; padding-top: 8px; }
 .dlgline.red { color: var(--red); font-size: 12px; padding-top: 8px; }
 .modal-btns { display: flex; gap: 8px; margin-top: 16px; }
+/* 0.1.81: the identity-halt banner — in the page flow at the top of every tab, never over it */
+.card.haltbar { border: 2px solid var(--red); }
 .modal-btns .pill { flex: 0 0 auto; padding: 10px 16px; }
 
 /* ---- 0.1.7: market history + balance pulse ---- */

@@ -15,11 +15,12 @@
             if (answer === 'fail') return done(new Error('runscript refused'));
             var lower = c.indexOf(PK.slice(2).toLowerCase()) > 0;
             r = { script: { address: lower ? RAW_LOWER : ADDR }, clean: { address: answer === 'junk' ? 'nope' : ADDR } };
-        } else r = c.indexOf('txncheck ') === 0 ? valid : c.indexOf('scripts address:') === 0 ? cov(c) : { txpowid: '0x' + '55'.repeat(32) };
+        } else r = c.indexOf('txncheck ') === 0 ? valid : c.indexOf('scripts address:') === 0 ? cov(c)
+            : c === 'getaddress' ? { miniaddress: 'MxG0FRESHNODEADDRESS00000000000000000000000000000000000000000' } : { txpowid: '0x' + '55'.repeat(32) };
         done(null, r, { status: true, response: r });
     };
     function params(pk) { return { amount: '1', coinids: ['0xC1'], totalSelected: '2', requestAmount: '1', reqToken: 'minima', receiverPubkey: pk,
-        ownerEthKey: '0xAB', hashlock: '0xCD', timelockBlock: 987654, otc: 'FALSE', myPubkey: '0x0BC0FFEE', tokenId: '0x00', myAddress: 'MxADDR' }; }
+        ownerEthKey: '0xAB', hashlock: '0xCD', timelockBlock: 987654, otc: 'FALSE', myPubkey: '0x0BC0FFEE', tokenId: '0x00' }; }
     function sendState() { var s = commands.filter(function (c) { return c.indexOf('send ') === 0; })[0]; return JSON.parse(s.slice(s.indexOf('state:') + 6, s.indexOf(' tokenid:'))); }
     try {
         H.lock(params(PK), function () {});

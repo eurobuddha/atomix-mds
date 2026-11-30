@@ -18,7 +18,7 @@ const nc = require('crypto');
 const FILES = [
     'lib/rhino_shim.js', 'vendor/nacl.js', 'vendor/blake.js', 'vendor/sha256.js', 'vendor/sha512.js', 'vendor/sha3.js', 'vendor/elliptic.js',
     'lib/hex.js', 'lib/flow.js', 'crypto/ax_sodium.js', 'crypto/ax_eth.js', 'lib/decimal.js', 'lib/identity.js', 'lib/trading.js',
-    'lib/order.js', 'lib/orderbook.js', 'lib/swapplan.js', 'lib/abi.js', 'lib/ethhtlc.js', 'lib/ethrpc.js', 'lib/ethtx.js', 'lib/ethops.js', 'lib/wallet.js', 'lib/htlc.js', 'lib/mdsw.js', 'lib/swapdb.js', 'lib/inspect.js', 'vendor/qrcode.js', 'lib/fmt.js', 'lib/ui.js'
+    'lib/order.js', 'lib/orderbook.js', 'lib/swapplan.js', 'lib/abi.js', 'lib/ethhtlc.js', 'lib/ethrpc.js', 'lib/ethtx.js', 'lib/ethops.js', 'lib/wallet.js', 'lib/htlc.js', 'lib/mdsw.js', 'lib/swapdb.js', 'lib/inspect.js', 'lib/identitywatch.js', 'vendor/qrcode.js', 'lib/fmt.js', 'lib/ui.js'
 ];
 const vm = require('vm');
 for (const f of FILES) { try { vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), { filename: f }); } catch (e) { console.error('LOAD', f, e); process.exit(1); } }
@@ -214,6 +214,46 @@ AX.ui.state.bootError = null; AX.ui.render();
 ok('boot: no error → starting banner copy', root().textContent.indexOf('Starting AtomiX') > -1);
 AX.ui.state.paired = true; AX.ui.state.bootError = null; AX.ui.render();
 ok('boot: paired → no overlay', root().textContent.indexOf('needs Write permission') < 0);
+
+// 0.1.81: the identity halt is a banner at the top of every tab that covers nothing. It was a full-screen overlay with no
+// way past it — over the Wallet tab (Export key / Send) its own text says to open, and over Refund now / Check.
+(function () {
+    const IW = AX.identitywatch, KEY = '0x' + 'AB'.repeat(32), txt = () => root().textContent;
+    const now = Math.floor(Date.now() / 1000), sw = AX.ui.state.swaps[0];
+    let refunded = null, checked = null;
+    AX.ui.onRefundNow = function (h) { refunded = h; }; AX.ui.onSwapDetail = function (h) { checked = h; };
+    IW._reset(); IW._setMismatch(true, false); IW.verdict().orphanedPk = KEY;
+    AX.ui.state.tab = 'swap'; AX.ui.state.modal = null; AX.ui.render();
+    const bar = root().querySelector('#scroll .haltbar');
+    ok('halt: a banner inside the page flow, no overlay anywhere', !!bar && !root().querySelector('.modal-ov'));
+    ok('halt: the banner keeps its text — title, what stops, the key IN FULL, rescue first',
+        bar && bar.textContent.indexOf('⛔ Wallet mismatch — AtomiX halted') === 0 && bar.textContent.indexOf('Trading, publishing and new swaps are stopped. Swaps already in flight keep settling.') > 0
+        && bar.textContent.indexOf(KEY) > 0 && bar.textContent.indexOf('Rescue first: open Wallet → Export key / Send') > 0);
+    ok('halt: the tab bar is still there under it', root().querySelectorAll('#tabbar .tab').length === 5);
+    AX.ui.state.tab = 'wallet'; AX.ui.render();
+    ok('halt: Wallet tab renders with the banner above it', !!root().querySelector('#scroll .haltbar') && txt().indexOf('Export key') > -1 && txt().indexOf('↑  Send') > -1);
+    root().querySelectorAll('.pill').forEach(function (p) { if (p.textContent.indexOf('Export key') > -1) p.dispatchEvent(new dom.window.Event('click')); });
+    AX.ui.render();   // a poll re-render must keep the dialog while halted
+    ok('halt: Export key opens its dialog and it survives a re-render', txt().indexOf('This key controls your ETH funds') > -1 && !!root().querySelector('.modal-ov .modal-card'));
+    AX.ui.closeDialog();
+    root().querySelectorAll('.pill').forEach(function (p) { if (p.textContent.indexOf('↑  Send') > -1) p.dispatchEvent(new dom.window.Event('click')); });
+    AX.ui.render();
+    ok('halt: Send opens its form', txt().indexOf('Send from this wallet') > -1);
+    AX.ui.closeDialog();
+    sw.vis = { blocks: false, respondBy: now - 600, refundAt: now - 1, steps: [], timedOut: true, notice: null, refundSent: '', refunded: false };
+    AX.ui.state.tab = 'activity'; AX.ui.render();
+    const rbtn = Array.from(root().querySelectorAll('button')).find(b => b.textContent === 'Refund now');
+    ok('halt: Activity shows the swap and an enabled Refund now', !!root().querySelector('#scroll .haltbar') && rbtn && !rbtn.disabled);
+    rbtn.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    ok('halt: Refund now reaches onRefundNow', refunded === '0xh');
+    Array.from(root().querySelectorAll('.card')).find(c => c.textContent.indexOf('Tap to inspect') > -1).dispatchEvent(new dom.window.Event('click'));
+    AX.ui.swapReportDialog('0xh', ['• Your 6.5 MxUSD: locked']);
+    ok('halt: tapping the swap asks for its report, and the report (Check again) shows', checked === '0xh' && txt().indexOf('Swap status') > -1 && txt().indexOf('Check again') > -1);
+    AX.ui.closeDialog(); delete sw.vis;
+    IW._reset(); AX.ui.render();
+    ok('no halt: no banner', !root().querySelector('.haltbar'));
+    AX.ui.state.tab = 'swap';
+})();
 
 console.log('\n' + (fail === 0 ? '✅ UI RENDER PASS' : '❌ UI RENDER FAIL') + ` — ${pass} passed, ${fail} failed`);
 if (fail) { console.log(fails.join('\n')); process.exit(1); }
