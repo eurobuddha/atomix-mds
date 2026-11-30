@@ -29,11 +29,12 @@
 
     try {
         // ======================= the numbers =======================
-        T.eq('stale: constants (ka 900 s, grace 6 blocks, 50 s blocks, legacy 1800 s)',
-            [O.KEEPALIVE_SECS, O.FRESH_GRACE_BLOCKS, O.BLOCK_SECS, O.LEGACY_KEEPALIVE_SECS, O.KEEPALIVE_MIN_SECS], [900, 6, 50, 1800, 300]);
-        T.eq('stale: windows — new maker 24 blocks, legacy 42', [O.freshBlocks(order(1, 900)), O.freshBlocks(order(1))], [24, 42]);
-        T.eq('stale: ka out of range or unreadable → legacy 42; 300 → 12; 1800 → 42',
-            [299, 1801, 0, -900, NaN, 300, 1800].map(function (k) { return O.freshBlocks(order(1, k)); }), [42, 42, 42, 42, 42, 12, 42]);
+        T.eq('stale: constants (ka 900 s, grace 6 blocks, legacy grace 12 blocks, 50 s blocks, legacy 1800 s)',
+            [O.KEEPALIVE_SECS, O.FRESH_GRACE_BLOCKS, O.LEGACY_FRESH_GRACE_BLOCKS, O.BLOCK_SECS, O.LEGACY_KEEPALIVE_SECS, O.KEEPALIVE_MIN_SECS], [900, 6, 12, 50, 1800, 300]);
+        T.eq('stale: windows — new maker 24 blocks, legacy 48 (0.1.80: 36 + 12, so a maker re-publishing at exactly 1800 s does not blink)',
+            [O.freshBlocks(order(1, 900)), O.freshBlocks(order(1))], [24, 48]);
+        T.eq('stale: ka out of range or unreadable → legacy 48; a valid ka keeps grace 6: 300 → 12, 1800 → 42',
+            [299, 1801, 0, -900, NaN, 300, 1800].map(function (k) { return O.freshBlocks(order(1, k)); }), [48, 48, 48, 48, 48, 12, 42]);
         T.eq('stale: maker balance-blind threshold stays on the promised ka (900 000 ms)', MK.KEEPALIVE_MS, O.KEEPALIVE_SECS * 1000);
         T.eq('0.1.77: re-publish 300 s early → cadence 600 000 ms, ka still 900', [O.REPUBLISH_EARLY_SECS, MK.REPUBLISH_MS, O.KEEPALIVE_SECS], [300, 600000, 900]);
 
@@ -41,10 +42,12 @@
         var T0 = 2447118;
         T.eq('new-cadence order: live at age 24, gone at 25',
             [liveAt([coin(me, order(1, 900), T0)], T0 + 24), liveAt([coin(me, order(1, 900), T0)], T0 + 25)], [true, false]);
-        T.eq('legacy order (no ka): live at age 42, gone at 43',
-            [liveAt([coin(me, order(1), T0)], T0 + 42), liveAt([coin(me, order(1), T0)], T0 + 43)], [true, false]);
-        T.eq('ka 5000 (out of range) is judged as legacy: live at 42, gone at 43',
-            [liveAt([coin(me, order(1, 5000), T0)], T0 + 42), liveAt([coin(me, order(1, 5000), T0)], T0 + 43)], [true, false]);
+        T.eq('legacy order (no ka): live at age 48, gone at 49',
+            [liveAt([coin(me, order(1), T0)], T0 + 48), liveAt([coin(me, order(1), T0)], T0 + 49)], [true, false]);
+        T.eq('ka 5000 (out of range) is judged as legacy: live at 48, gone at 49',
+            [liveAt([coin(me, order(1, 5000), T0)], T0 + 48), liveAt([coin(me, order(1, 5000), T0)], T0 + 49)], [true, false]);
+        T.eq('a valid ka 1800 keeps the 6-block grace: live at 42, gone at 43',
+            [liveAt([coin(me, order(1, 1800), T0)], T0 + 42), liveAt([coin(me, order(1, 1800), T0)], T0 + 43)], [true, false]);
         T.eq('age 0 (published in the tip block) is live', liveAt([coin(me, order(1, 900), T0)], T0), true);
         var noCreated = coin(me, order(1, 900), T0); delete noCreated.created;
         T.eq('a coin with no created block cannot be aged → not live', liveAt([noCreated], T0 + 1), false);
@@ -61,7 +64,7 @@
             [liveAt([coin(me, order(2, 900), 2447185), coin(me, order(1), 2447118)], 2447190), B.buildBook([coin(me, order(2, 900), 2447185)], 2447190)[SIGNER].age], [true, 5]);
         T.eq('a newer tombstone wins over an older live order (both young)',
             liveAt([coin(me, order(2, 900, false), 2447188), coin(me, order(1, 900), 2447185)], 2447190), false);
-        // the newer order (a tombstone with ka 900, window 24) is 30 old; the older live legacy one (window 42) is 35 old.
+        // the newer order (a tombstone with ka 900, window 24) is 30 old; the older live legacy one (window 48) is 35 old.
         // Judged coin by coin the old one would come back; the newest coin decides, so the maker stays out.
         var resurf = B.buildBook([coin(me, order(2, 900, false), 2447160), coin(me, order(1), 2447155)], 2447190);
         T.eq('an older live order never resurfaces when the newer one aged out first', resurf[SIGNER], undefined);

@@ -49,7 +49,7 @@ ok('window.MDS is the node library', typeof w.MDS === 'object' && typeof w.MDS.c
 // the BROWSER module set — settle + responder are deliberately service-only (settlement never runs in the page)
 const MODULES = ['mds', 'boot', 'flow', 'hex', 'sodium', 'eth', 'trading', 'identity', 'htlc', 'swapdb', 'ethrpc',
     'ethtx', 'ethops', 'ethhtlc', 'abi', 'dec', 'prng', 'order', 'book', 'swapplan', 'peg', 'maker',
-    'engine', 'otc', 'take', 'fmt', 'wallet', 'ui', 'app'];
+    'engine', 'otc', 'take', 'fmt', 'wallet', 'identitywatch', 'ui', 'app'];
 const missing = MODULES.filter(m => !(w.AX && w.AX[m]));
 ok('full AX module set attached: ' + (missing.join(',') || 'complete'), missing.length === 0);
 ok('qrcode vendor global attached', vm.runInContext('typeof qrcode', ctx) === 'function');
@@ -76,6 +76,32 @@ ok('AX.boot.init reaches the MDS transport without a sync throw' + (syncThrow ? 
     st.balsRead = { minima: true, usdt: true }; st.balsRaw = { minimaSendable: '21615.6123456789', usdtRaw: '8440001' };
     const b = mb();
     ok('makerBalances: both read → the exact figures (not the 6dp display)', !!b && b.minima === 21615.6123456789 && b.usdt === 8.440001);
+}
+
+// 0.1.80: the PAGE runs the identity check (before, only service.js did, so the mismatch overlay could never appear here,
+// where every new swap is started). The two-complete-reads rule lives in identitywatch and is reused, not copied.
+{
+    const A = w.AX, IW = A.identitywatch, st = A.ui.state, realLoad = A.htlc.loadKeys, realCmdR = A.mds.cmdR;
+    const root = () => w.document.getElementById('root').textContent;
+    function keyList(keys, total) { const k = keys.slice(); k.total = total; k.complete = k.length >= total; return k; }
+    const MINE = '0x' + 'AB'.repeat(32), OTHER = 'CD'.repeat(32);
+    st.ctx = { htlc: { publickey: MINE }, eth: { address: '0x8f3cf7ad23cd3cadbd9735aff958023239c6a063' } };
+    A.mds.cmdR = function (c, cb) { cb(new Error('no node')); };   // the ETH derivation: unverifiable, never a halt
+    const appSrc = fs.readFileSync(path.join(ROOT, 'lib/app.js'), 'utf8');
+    ok('page: the identity check runs at boot and on every 90 s poll',
+        /refreshSwaps\(\); checkIdentity\(\);/.test(appSrc) && /setInterval\(function \(\) \{\s*refreshBlock\(\); refreshBalances\(\); refreshEthBalances\(\); checkIdentity\(\);/.test(appSrc));
+    IW._reset(); A.ui.render(); A.htlc.loadKeys = function (cb) { cb(null, keyList([OTHER], 1)); };
+    A.app._checkIdentity();
+    ok('page: two complete key lists without our key → halted, the wallet-mismatch overlay is on screen with the key in full',
+        IW.halted() && root().indexOf('Wallet mismatch — AtomiX halted') >= 0 && root().indexOf(MINE) >= 0);
+    let reads = 0;
+    IW._reset(); A.ui.render(); A.htlc.loadKeys = function (cb) { reads++; cb(null, reads === 1 ? keyList([OTHER], 1) : keyList([OTHER], 2)); };
+    A.app._checkIdentity();
+    ok('page: a second read that is incomplete never halts (the 0.1.57 rule)', !IW.halted() && root().indexOf('Wallet mismatch') < 0 && reads === 2);
+    IW._reset(); A.ui.render(); A.htlc.loadKeys = function (cb) { cb(null, keyList([OTHER, MINE.slice(2)], 2)); };
+    A.app._checkIdentity();
+    ok('page: our key in the list → no halt', !IW.halted() && root().indexOf('Wallet mismatch') < 0);
+    A.htlc.loadKeys = realLoad; A.mds.cmdR = realCmdR; IW._reset();
 }
 
 console.log('\n' + (fail === 0 ? '✅ BROWSER CHAIN PASS' : '❌ BROWSER CHAIN FAIL') + ` — ${pass} passed, ${fail} failed`);

@@ -49,6 +49,15 @@
         // the owner's case: an old maker's legacy-scalar bid backed by 0.0077 USDT, and a ladder bid of 0.0077 MxUSD
         var old = O.make(); old.signerPk = '0xD2'; old.usdtAvail = 0.0077; old.pairs.USDT = O.pair(true, 0, 0.99, 0);
         T.eq('old maker: legacy scalar bid worth 0.0077 USDT → not shown', nBids(old), 0);
+        // 0.1.80: a legacy single-price bid is the whole usdtAvail, compared exactly. As a float size (5 / 0.99) × 0.99 it read
+        // 4.999999, so a maker with exactly 5 USDT was hidden at about half of all prices, 0.99 among them
+        function legacyBid(u, px) { var o = O.make(); o.signerPk = '0xD5'; o.usdtAvail = u; o.pairs.USDT = O.pair(true, 0, px, 0); return o; }
+        T.eq('legacy maker with exactly 5 USDT at 0.99 → shown; at 0.98 and 0.97 too', [nBids(legacyBid(5, 0.99)), nBids(legacyBid(5, 0.98)), nBids(legacyBid(5, 0.97))], [1, 1, 1]);
+        T.eq('legacy maker with 4.999999 USDT at 0.99 → hidden; no price → nothing', [nBids(legacyBid(4.999999, 0.99)), nBids(legacyBid(5, 0))], [0, 0]);
+        var shown = 0;
+        for (var pi = 1; pi <= 2000; pi++) shown += nBids(legacyBid(5, Number((0.5 + pi * 0.001).toFixed(3))));
+        T.eq('legacy maker with exactly 5 USDT is shown at every price 0.501 … 2.500', shown, 2000);
+        T.eq('the legacy level still carries its whole balance as size at that price', O.effectiveBids(legacyBid(5, 0.99), O.SYM)[0], O.level(0.99, 5 / 0.99));
         var dust = book1('0xD3', [O.level(0.99, 0.0077)], [], 0, 1000);
         T.eq('old maker: a 0.0077 MxUSD ladder bid → not shown', nBids(dust), 0);
         // a value in exponent form (dust or absurd) is never shown
