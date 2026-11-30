@@ -71,6 +71,9 @@
         var txt = W.sendErrorText(out[0]);
         T.ok('F1: the unknown outcome says the transfer MAY have gone out and prints the full tx hash, never "Send failed"',
             /MAY have gone out/.test(txt) && txt.indexOf(out[0].txHash) >= 0 && /^0x[0-9a-f]{64}$/.test(out[0].txHash) && !/send failed/i.test(txt));
+        var gapTxt = W.sendErrorText({ notSent: true, gap: true, message: 'ETH_GAP: an earlier attempt 0x' + 'ab'.repeat(32) + ' has no clear answer yet. Nothing new was signed.' });
+        T.ok('0.1.87: a gap never says "nothing went out", says an earlier attempt MAY have gone out, and keeps the whole hash',
+            !/nothing went out/i.test(gapTxt) && /MAY have gone out/.test(gapTxt) && gapTxt.indexOf('0x' + 'ab'.repeat(32)) >= 0);
         T.ok('F1: a provably unsent failure says nothing went out', /^Not sent, nothing went out: /.test(W.sendErrorText({ notSent: true, message: 'x' })));
         // (a2) the same, with no endpoint answering lookups: the accepted re-broadcast itself proves it is in a pool
         S = fresh(); out = [];
