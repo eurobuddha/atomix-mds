@@ -49,6 +49,17 @@ sandbox.T = {
     log: (s) => console.log(s)
 };
 sandbox.VECTORS = JSON.parse(read('test/interop_vectors.json'));
+// A SECOND, fully separate engine (its own module state, same files), for tests where two contexts share one kv: the
+// MiniDapp page and its background service. now() is its clock (Date.now and new Date()).
+sandbox.FRESH_ENGINE = function (now) {
+    class ClockDate extends Date { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } }
+    const sb = Object.assign({}, sandbox, { Date: ClockDate });
+    delete sb.AX; delete sb.T; delete sb.VECTORS; delete sb.FRESH_ENGINE;
+    sb.globalThis = sb;
+    const c = vm.createContext(sb);
+    for (const f of FILES) vm.runInContext(read(f), c, { filename: f });
+    return sb.AX;
+};
 
 // Run every *.test.js file inside the SAME context (so they see AX + T + VECTORS).
 const testDir = path.join(ROOT, 'test');
