@@ -54,7 +54,7 @@
             var r4 = fakeRpc(function () { return 7; }, { failNext: true });
             var errs = [];
             ETX.send(r4, PRIV, '0xADDR4', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { errs.push(!!e); });
-            ETX.send(r4, PRIV, '0xADDR4', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { errs.push(!!e); });
+            ETX.send(r4, PRIV, '0xADDR4', 1, '0xTo', '0xdat2', 0n, 500000n, function (e) { errs.push(!!e); });   // 0.1.85: ANOTHER call (a retry of the same one is answered with the first tx)
             T.eq('failed send errors, next succeeds', errs, [true, false]);
             // 0.1.83: an answer that was LOST may hide a broadcast tx — its nonce is never signed again for another tx
             // (that could replace it); a gap left by a tx that never went out heals by the STALE_MS rule.
@@ -206,7 +206,10 @@
                 e.rejectedByAll = m === 'lost' ? null : [m, m, m];
                 cb(e);
             } };
-        function send(out) { ETX.send(rpc, PRIV, '0xGAP', 1, '0xTo', '0xdata', 0n, 100000n, function (e, hsh) { out.push(e ? e : hsh); }); }
+        // 0.1.85: every send is a DIFFERENT call (distinct calldata): a retry of the same call after an unknown outcome is
+        // answered with the first tx instead of being signed (test/review84b.test.js), which these fixtures do not exercise
+        var dk = 0;
+        function send(out) { ETX.send(rpc, PRIV, '0xGAP', 1, '0xTo', '0x' + ('0000' + (++dk).toString(16)).slice(-4), 0n, 100000n, function (e, hsh) { out.push(e ? e : hsh); }); }
         try {
             // (a) the reviewer's endpoint refusals: none of them took the tx → notSent, the nonce is NOT skipped
             ETX.resetAll(); signed = [];
@@ -236,8 +239,10 @@
             t = t0 + 100000; mode = ['Too Many Requests']; send(outC);
             T.eq('B1 (c): nothing new is signed above a gap that did not fill (0.1.83 signed 8, 9 "OK" behind it)', signed, [7]);
             T.ok('B1 (c): the refusal is ETH_GAP, notSent, names the gapped tx in full', outC[1] && outC[1].gap && outC[1].notSent && /ETH_GAP: .*nonce 7, tx 0x[0-9a-f]{64}\)/.test(outC[1].message));
-            t = t0 + ETX.STALE_MS; mode = ['lost']; send(outC);
+            var nSent = sent.length;
+            t = t0 + ETX.STALE_MS; mode = []; send(outC);
             T.eq('B1 (c): the repeated failures did not restart the heal clock: at first failure + STALE_MS the slot is re-used', [signed, typeof outC[3]], [[7, 7], 'string']);
+            T.eq('B1 (c) / 0.1.85: an attempt STALE_MS old is not re-broadcast: only the new tx goes out', [sent.length - nSent, sent[sent.length - 1] !== sent[0]], [1, true]);
 
             // (d) the re-broadcast is answered "nonce too low" everywhere: the slot is spent, sign above it
             ETX.resetAll(); signed = []; sent = []; pending = 7;
