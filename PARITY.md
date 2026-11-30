@@ -49,6 +49,7 @@ now THREE-way; desktop keeps its own semver (pandapools precedent), feature-trac
 | Slippage pills 2% / 4.2% | ui.js slippageRow | 📱 |
 | Custom slippage input | ui.js customSlippageDialog (clamp 0.1–50) | ✅ 0.1.6 |
 | Take-time makerLive guard + periodic book re-scan | engine.startLeg + app.js 90s scan | ✅ |
+| **A swap is not started when the Ethereum wallet cannot pay its gas** (native 0.2.46) — the per-step check spoke only once a swap was under way, and a sell had already locked its Minima leg by then. Before ANYTHING is recorded or locked: a buy (the taker locks USDT) needs approve + newContract gas, a sell (the taker later withdraws USDT) the withdraw gas, at the price the engine broadcasts (`AX.ethtx.priced`). The refusal says nothing was locked, the exact shortfall and the wallet in full; an unreadable balance or price (or a quote above the signing ceiling) never blocks a start. MDS reads fresh on every start (no poll-cached reading needed: the start is already async) | engine.js `startGasLimit`/`startGasShortfall` + `gasForStart` at the top of startBuy/startSell (so startLeg, sweep legs and executeOtc all pass it); test/startgate.test.js | ✅ 0.1.72 |
 | Swap stages tracker ("YOUR SWAP") | ui.js stages() | 📱 |
 
 ## Wallet tab
