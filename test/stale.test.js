@@ -34,7 +34,8 @@
         T.eq('stale: windows — new maker 24 blocks, legacy 42', [O.freshBlocks(order(1, 900)), O.freshBlocks(order(1))], [24, 42]);
         T.eq('stale: ka out of range or unreadable → legacy 42; 300 → 12; 1800 → 42',
             [299, 1801, 0, -900, NaN, 300, 1800].map(function (k) { return O.freshBlocks(order(1, k)); }), [42, 42, 42, 42, 42, 12, 42]);
-        T.eq('stale: maker keep-alive is the same constant (900 000 ms)', MK.KEEPALIVE_MS, O.KEEPALIVE_SECS * 1000);
+        T.eq('stale: maker balance-blind threshold stays on the promised ka (900 000 ms)', MK.KEEPALIVE_MS, O.KEEPALIVE_SECS * 1000);
+        T.eq('0.1.77: re-publish 300 s early → cadence 600 000 ms, ka still 900', [O.REPUBLISH_EARLY_SECS, MK.REPUBLISH_MS, O.KEEPALIVE_SECS], [300, 600000, 900]);
 
         // ======================= boundaries =======================
         var T0 = 2447118;
@@ -141,17 +142,37 @@
         stub(M, 'kvGet', function (k, d, cb) { cb(k in kv ? kv[k] : d); });
         stub(M, 'kvSet', function (k, v, cb) { kv[k] = v; cb && cb(null); });
         stub(M, 'kvDel', function (k, cb) { delete kv[k]; cb && cb(null); });
+        var realPublishFresh = B.publishFresh;
         stub(B, 'publishFresh', function (who, o, cb) { published.push(o); cb(null); });
         var wasPaused = HT.ETH_FIRST_PAUSED; HT.ETH_FIRST_PAUSED = false;
         MK.configure({ identity: { publicId: function () { return '0x' + 'ab'.repeat(64); } }, myMinimaPk: '0xMYPK', ethAddr: '0xETH', notify: function () {}, onOrder: function () {} });
         PEG._reset();
         MK.saveConfig({ pegEnable: false, min: 0 }, { bids: [{ p: 0.98, a: 50 }], asks: [{ p: 1.02, a: 50 }] }, function () {});
-        MK._setLastPublish(Date.now() - 899000); published.length = 0;
+        MK._setLastPublish(Date.now() - 599000); published.length = 0;
         MK.keepAlive({ minima: 500, usdt: 500 }, function () {});
-        T.eq('keep-alive: 14 min 59 s after the last publish → nothing', published.length, 0);
-        MK._setLastPublish(Date.now() - 900000);
+        T.eq('keep-alive: 9 min 59 s after the last publish → nothing', published.length, 0);
+        MK._setLastPublish(Date.now() - 600000);
         MK.keepAlive({ minima: 500, usdt: 500 }, function () {});
-        T.eq('keep-alive: 15 min after the last publish → republished', published.length, 1);
+        T.eq('keep-alive (0.1.77): 10 min after the last publish → republished, 5 min before ka lapses', published.length, 1);
+        // what goes on the wire at that cadence still promises ka 900 (the real publish, signed by a real identity)
+        var wire = null;
+        B.publishFresh = realPublishFresh;
+        stub(M, 'cmdR', function (c, cb) {
+            if (c.indexOf('balance ') === 0) return cb(null, [{ sendable: '500' }], { status: true });
+            wire = c; cb(null, { txpowid: '0x' + 'ab'.repeat(32) }, { status: true });
+        });
+        MK.configure({ identity: me, myMinimaPk: '0xMYPK', ethAddr: '0xETH', notify: function () {}, onOrder: function () {} });
+        MK._setLastPublish(Date.now() - 600000);
+        MK.keepAlive({ minima: 500, usdt: 500 }, function () {});
+        var wst = wire && JSON.parse(wire.substring(wire.indexOf('state:') + 6));
+        T.eq('keep-alive at 600 s: the posted order still carries ka 900', wst && JSON.parse(H.utf8Decode(H.from(wst['99']))).ka, 900);
+        // balance-blind stays on 900 s: reads failing 14 min 59 s → still answering; 15 min 1 s → declines
+        var bNow = 7e12; MK._setNow(function () { return bNow; }); MK._resetBalanceWatch();
+        MK.keepAlive(null, function () {});
+        bNow += 899000; var at899 = MK.balanceBlind();
+        bNow += 2000; var at901 = MK.balanceBlind();
+        T.eq('balance-blind after 900 s of failed reads (not 600 s): 899 s no, 901 s yes', [at899, at901], [false, true]);
+        MK._setNow(Date.now);
         HT.ETH_FIRST_PAUSED = wasPaused;
         MK._setLastPublish(0); MK._resetBalanceWatch();
     } finally {
