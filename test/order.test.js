@@ -71,12 +71,12 @@
 
     // ---- largest-cap-first routing at equal price (native RoutingOrderTest) ----
     (function () {
-        var small = liveOrder('0xS', 1, 0.99, 0, 5, 0, 4.95);   // bid 0.99, usdt 4.95 → cap 5
+        var small = liveOrder('0xS', 1, 0.99, 0, 6, 0, 5.94);   // bid 0.99, usdt 5.94 → cap 6 (0.1.75: was 5 @ 4.95 USDT, under the $5 make floor)
         var big = liveOrder('0xB', 1, 0.99, 0, 30, 0, 29.7);    // bid 0.99, usdt 29.7 → cap 30
         var ls = O.effectiveBids(small, O.SYM)[0], lb = O.effectiveBids(big, O.SYM)[0];
         T.ok('deeper maker ranks first (sell)', B.compareForFill(big, lb, small, ls, true) < 0);
         // strictly better price beats bigger cap
-        var hiSmall = liveOrder('0xH', 1, 1.00, 0, 0.5, 0, 0.5);
+        var hiSmall = liveOrder('0xH', 1, 1.00, 0, 5, 0, 5);      // 0.1.75: was 0.5 @ 0.5 USDT, under the $5 make floor
         var loBig = liveOrder('0xL', 1, 0.99, 0, 100, 0, 100);
         T.ok('higher bid first even tiny', B.compareForFill(hiSmall, O.effectiveBids(hiSmall, O.SYM)[0], loBig, O.effectiveBids(loBig, O.SYM)[0], true) < 0);
         // full sort via aggSide: best price then deepest
@@ -84,7 +84,7 @@
         var rows = B.aggSide(book, true, null);
         T.eq('rank0 best price 1.00', rows[0].level.p, 1.00);
         T.eq('rank1 deepest 0.99 (cap30)', rows[1].level.a, 30);
-        T.eq('rank2 shallow 0.99 (cap5)', rows[2].level.a, 5);
+        T.eq('rank2 shallow 0.99 (cap6)', rows[2].level.a, 6);
     })();
 
     // ---- makerLive guard ----
