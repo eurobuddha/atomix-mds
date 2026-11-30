@@ -287,5 +287,18 @@
         T.ok('notice: startLeg buy refused, no lock, no take send', res && res.e && touched.length === 0);
         restore();
         E._resetFaucet();
+
+        // 0.1.74 (review): a blank balance field is unreadable, not zero: it never asks the faucet nor blocks a start
+        T.eq('notice: blank fields are unreadable', [E.noticeFunds('', '', ''), E.noticeFunds('0', ' ', '0')], ['ok', 'ok']);
+        // 0.1.74 (review): the ten-minute memo is per ADDRESS: a different wallet is asked for itself, and named itself
+        var MX2 = MX.substring(0, MX.length - 2) + (MX.slice(-2) === 'ZZ' ? 'YY' : 'ZZ');
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
+        buy(); var askedA = gets.length; restore();
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX2 } }, SENT);
+        res = buy();
+        T.ok('faucet memo: another address is asked for itself and named itself',
+            askedA === 1 && gets.length === 1 && gets[0].indexOf(encodeURIComponent(MX2)) >= 0 && res && res.e && res.e.message.indexOf(MX2) >= 0 && res.e.message.indexOf(MX + '.') < 0);
+        restore();
+        E._resetFaucet();
     } finally { restore(); E._setNow(function () { return Date.now(); }); E._resetFaucet(); }
 })();
