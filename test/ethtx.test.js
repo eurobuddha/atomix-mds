@@ -56,7 +56,25 @@
             ETX.send(r4, PRIV, '0xADDR4', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { errs.push(!!e); });
             ETX.send(r4, PRIV, '0xADDR4', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { errs.push(!!e); });
             T.eq('failed send errors, next succeeds', errs, [true, false]);
-            T.eq('dropped nonce NOT advanced (reused)', nonces.slice(), [7, 7]);
+            // 0.1.83: an answer that was LOST may hide a broadcast tx — its nonce is never signed again for another tx
+            // (that could replace it); a gap left by a tx that never went out heals by the STALE_MS rule.
+            T.eq('an unknown-outcome nonce is NOT reused (7 kept for the lost tx)', nonces.slice(), [7, 8]);
+            // ... while a broadcast every endpoint REFUSED went nowhere: notSent, and the nonce is reused
+            ETX.resetAll(); nonces.length = 0;
+            var r4b = fakeRpc(function () { return 7; }), refused = null, okSend = r4b.sendRawTransaction;
+            r4b.sendRawTransaction = function (raw, cb) {
+                r4b.sendRawTransaction = okSend; var e = new Error('all refused'); e.rejectedByAll = ['insufficient funds for gas * price + value']; cb(e); };
+            ETX.send(r4b, PRIV, '0xADDR4B', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { refused = e; });
+            ETX.send(r4b, PRIV, '0xADDR4B', 1, '0xTo', '0xdata', 0n, 500000n, function () {});
+            // a failure before the broadcast (no nonce / no gas price) sent nothing either
+            var r4c = fakeRpc(function () { return 7; }), pre = null;
+            r4c.getTransactionCount = function (a, cb) { cb(new Error('eth_getTransactionCount failed on all RPCs')); };
+            ETX.send(r4c, PRIV, '0xADDR4C', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { pre = e; });
+            var r4d = fakeRpc(function () { return 7; }), pre2 = null;
+            r4d.gasPrice = function (cb) { cb(new Error('eth_gasPrice failed on all RPCs')); };
+            ETX.send(r4d, PRIV, '0xADDR4D', 1, '0xTo', '0xdata', 0n, 500000n, function (e) { pre2 = e; });
+            T.eq('a failure before the broadcast is notSent (nonce read, gas price read)', [!!(pre && pre.notSent), !!(pre2 && pre2.notSent)], [true, true]);
+            T.eq('refused by every endpoint: notSent, the nonce is reused', [!!(refused && refused.notSent), nonces.slice()], [true, [7, 7]]);
 
             // 5) F5 gas floor (0.1.40): gasPrice floored at base fee +12.5% + a 0.2 gwei tip (was 2× base).
             ETX.resetAll(); gps.length = 0;

@@ -210,7 +210,7 @@
         stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, evsOf(h, ev).length > 0); });
         stub(DB, 'getSwap', function (h, cb) { cb(null, null); });
         stub(EO, 'make', function () { ethCalls++; return {}; });
-        var sellLock = { coinid: '0xS1', tokenid: AX.trading.active().tokenId, tokenamount: '0.5', state: { '1': '0.495', '2': '[ETH:' + EO.NET.usdt + ']', '3': '100000', '5': hS, '6': '0xTAKERETH', '7': 'FALSE' } };
+        var sellLock = { coinid: '0xS1', tokenid: AX.trading.active().tokenId, tokenamount: '0.5', state: { '1': '0.495', '2': '[ETH:' + EO.NET.usdt + ']', '3': '100000', '4': '0xMYPK', '5': hS, '6': '0xTAKERETH', '7': 'FALSE' } };
         var doneS = false; R.onSellTake(sellLock, 100, function () { doneS = true; });
         T.eq('in flight (sell): already answered → next(), no Ethereum call', [doneS, ethCalls], [true, 0]);
         restore(); R._reset(); R.configure(null);

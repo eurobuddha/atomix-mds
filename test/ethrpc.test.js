@@ -31,6 +31,15 @@
         rpc2.blockNumber(function (e, n) {
             T.ok('all-error → error returned', !!e);
             T.ok('error names all-RPC exhaustion', e && /failed on all RPCs/.test(e.message));
+            T.eq('0.1.83: every endpoint answered an error object → rejectedByAll lists each refusal', e && e.rejectedByAll && e.rejectedByAll.length, rpc2.endpoints.length);
+        });
+        // 0.1.83: one answer lost (non-JSON) among the refusals → rejectedByAll null (that endpoint may have acted)
+        globalThis.MDS = { net: { POST: function (url, data, cb) {
+            if (url.indexOf('drpc') >= 0) return cb({ response: '504 Gateway Time-out' });
+            cb({ response: JSON.stringify({ jsonrpc: '2.0', id: 1, error: { message: 'nonce too low' } }) });
+        } } };
+        new R.Rpc('https://ethereum-rpc.publicnode.com').sendRawTransaction('0x00', function (e) {
+            T.eq('0.1.83: a lost answer among refusals → not "refused by all"', [!!e, e && e.rejectedByAll], [true, null]);
         });
 
         // getContract-style eth_call returns raw hex passthrough.

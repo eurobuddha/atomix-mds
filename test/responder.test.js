@@ -263,7 +263,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         R._reset();
         R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, Math.floor(Date.now() / 1000)); } }, ethPriv: '0x' + '11'.repeat(32),
             ethAddr: '0xMAKERETH', myMinimaPk: '0x0B0B', myMinimaAddr: 'MxADDR', getOrder: function () { return o; }, notify: function () {} });
-        var coin = { tokenid: TR.active().tokenId, tokenamount: '50', state: { '1': '49', '2': '[ETH:' + EO.NET.usdt + ']', '3': '1000', '5': HASH, '6': '0xTAKERETH', '7': 'FALSE' } };
+        var coin = { tokenid: TR.active().tokenId, tokenamount: '50', state: { '1': '49', '2': '[ETH:' + EO.NET.usdt + ']', '3': '1000', '4': '0x0B0B', '5': HASH, '6': '0xTAKERETH', '7': 'FALSE' } };
         R.onSellTake(coin, 100, function () {});
         T.eq('A3 responder: the fee-refused counter-leg leaves NO swap row (nothing was sent)', [nc, !!rows[HASH]], [1, false]);
         T.ok('A3 responder: the refusal is logged with the full hash', logs.some(function (l) { return l.indexOf(HASH) >= 0 && /not sent/.test(l); }));
