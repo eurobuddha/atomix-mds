@@ -60,6 +60,10 @@ ok('market: order book count', root().textContent.indexOf('Order book  ·  2 liv
 ok('market: depth rows rendered', root().querySelectorAll('.depth').length >= 1);
 ok('market: best row deepest-first (cap30 before cap5)', root().querySelector('.depth.best').textContent.indexOf('30') > -1);
 ok('market: legend', root().textContent.indexOf('SELL MxUSD (bid)') > -1);
+// 0.1.76: a book row says how fresh its maker is (blocks since its newest order was mined, ~50 s each)
+AX.ui.state.book['0xAA'].age = 8; AX.ui.render();
+ok('market: row shows the maker age', root().querySelector('.depth.best').textContent.indexOf('0xAA · last seen ~7 min ago (8 blocks)') > -1);
+delete AX.ui.state.book['0xAA'].age; AX.ui.render();
 // market history (empty state → chart canvas + no-backfill note)
 ok('market: history header', root().textContent.indexOf('MARKET HISTORY') > -1);
 ok('market: chart canvas present', !!root().querySelector('canvas'));

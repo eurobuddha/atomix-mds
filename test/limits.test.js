@@ -116,7 +116,7 @@
         var r2 = attempt(function (cb) { E.startSell(mkr, '357.142857', 'USDT', '0.999999', false, cb); });
         T.eq('startSell MINIMA $0.999999 → refused with the exact text', r2 && r2.e && r2.e.message, MSG);
         T.eq('startSell refused → nothing read, recorded or locked', touched, []);
-        var r3 = attempt(function (cb) { E.startLeg(mkr, 'USDT', false, '0.4', '0.404', { makerLive: function () { return true; } }, cb); });
+        var r3 = attempt(function (cb) { E.startLeg(mkr, 'USDT', false, '0.4', '0.404', { makerLive: function (cb) { cb(true); } }, cb); });
         T.eq('a sweep leg (startLeg) under $1 → refused, worth shown exactly', [r3.e.message, touched], ['Not started, nothing was locked. The smallest swap is $1; this one is worth $0.404.', []]);
         var r4 = attempt(function (cb) { E.executeOtc({ side: 'SELL', amount: '1', price: '0.999999', peerMinimaPk: '0xP', peerEthAddr: '0xE', peerCommsId: '0xC' }, cb); });
         T.eq('executeOtc under $1 → refused before anything', [r4.e.message, touched], [MSG, []]);
