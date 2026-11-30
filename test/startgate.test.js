@@ -1,5 +1,7 @@
-/* startgate — a swap is not started when it could only stall (0.1.72, mirror of native 0.2.46 GasPromptTest):
- * the Ethereum wallet must cover the taker's gas BEFORE anything is recorded or locked; unreadable never blocks. */
+/* startgate — a swap is not started when it could only stall (mirror of native GasPromptTest):
+ * 0.1.72 (native 0.2.46) the Ethereum wallet must cover the taker's gas BEFORE anything is recorded or locked;
+ * 0.1.73 (native 0.2.47) a buyer's wallet must hold a speck of MINIMA for the take notice, else the faucet is asked.
+ * Unreadable never blocks. */
 (function () {
     var E = AX.engine, DB = AX.swapdb, H = AX.htlc, EO = AX.ethops, ETX = AX.ethtx;
 
@@ -38,9 +40,23 @@
             baseFeePerGasOrZero: function (cb) { cb(null, baseFee || 0n); }
         };
     }
-    var touched;
-    function wire(r) {
-        touched = [];
+    var touched, cmds, gets;
+    var MX = 'MxG0865V9S2UC51ANNP3RDWZ7B25P6R0A1WAKUD793F4FUFZ9ZWAQ0FPBZFVE4K';
+    function bal(sendable, confirmed, unconfirmed) {
+        return [{ token: 'Minima', tokenid: '0x00', confirmed: confirmed, unconfirmed: unconfirmed, sendable: sendable, coins: '1' }];
+    }
+    // node: { balance: response|Error|'throw', getaddress: response|Error }, faucet: the MDS.net reply object
+    function wire(r, node, faucet) {
+        touched = []; cmds = []; gets = [];
+        node = node || { balance: bal('1', '1', '0') };
+        stub(AX.mds, 'cmdR', function (c, cb) {
+            cmds.push(c);
+            var v = c === 'balance tokenid:0x00' ? node.balance : c === 'getaddress' ? node.getaddress : new Error('unexpected ' + c);
+            if (v === 'throw') throw new Error('no MDS');
+            if (v instanceof Error) return cb(v, null, { status: false });
+            cb(null, v, { status: true, response: v });
+        });
+        stub(AX.mds, 'netGet', function (url, cb) { gets.push(url); cb(faucet === undefined ? {} : faucet); });
         E.configure({ rpc: r, ethPriv: '0x' + '11'.repeat(32), ethAddr: ADDR, myMinimaPk: '0x0B0B' });
         E._resetApprovals();
         stub(DB, 'insertSecret', function (h, s, cb) { touched.push('secret'); cb(null, true); });
@@ -131,5 +147,145 @@
             T.ok('unreadable never blocks (sell): ' + cases[i][0], res && !res.e && res.h === HASH);
             restore();
         }
-    } finally { restore(); }
+
+        // ======== 0.1.73: a buyer needs a speck of MINIMA for the take notice ========
+        T.eq('notice: one spendable nano is enough', E.noticeFunds('0.000000001', '0.000000001', '0'), 'ok');
+        T.eq('notice: plenty is enough', E.noticeFunds('12.5', '12.5', '0'), 'ok');
+        T.eq('notice: an empty wallet is none', E.noticeFunds('0', '0', '0'), 'none');
+        T.eq('notice: under one nano spendable, nothing coming, is none', E.noticeFunds('0.0000000009', '0', '0'), 'none');
+        T.eq('notice: the faucet coin unconfirmed is wait', E.noticeFunds('0', '0', '0.0001'), 'wait');
+        T.eq('notice: confirmed but not spendable is wait', E.noticeFunds('0', '0.0001', '0'), 'wait');
+        T.eq('notice: an unreadable balance never blocks (null)', E.noticeFunds(null, '0', '0'), 'ok');
+        T.eq('notice: an unreadable balance never blocks (garbage)', E.noticeFunds('?', '0', '0'), 'ok');
+
+        [null, 'Faucet is recharging. Try again in 120 seconds.', 'no answer'].forEach(function (err) {
+            var fm = E.noticeFaucetMessage(MX, err);
+            T.ok('notice: faucet message says nothing was locked (' + err + ')', fm.indexOf('Not started, nothing was locked. ') === 0);
+            T.ok('notice: faucet message names the FULL address (' + err + ')', fm.indexOf(MX) >= 0);
+            T.ok('notice: faucet message has no ellipsis (' + err + ')', fm.indexOf('…') < 0 && fm.indexOf('...') < 0);
+            T.ok('notice: faucet message names the trading wallet (' + err + ')', fm.indexOf('MINIMA in the wallet this app trades from to tell the maker about it, and it has none.') >= 0);
+        });
+        T.eq('notice: faucet asked, exact text', E.noticeFaucetMessage(MX, null),
+            'Not started, nothing was locked. A swap needs a speck of MINIMA in the wallet this app trades from to tell the maker about it, and it has none. A little was requested for you from the Minima faucet, to ' + MX + '. It arrives in a few minutes: then start the swap again.');
+        T.eq('notice: faucet failed, exact text', E.noticeFaucetMessage(MX, 'no answer'),
+            'Not started, nothing was locked. A swap needs a speck of MINIMA in the wallet this app trades from to tell the maker about it, and it has none. The Minima faucet could not help (no answer). Send any small amount of MINIMA to ' + MX + ' and start the swap again.');
+        T.eq('notice: wait, exact text', E.noticeWaitMessage(),
+            'Not started, nothing was locked. The MINIMA in the wallet this app trades from is still confirming, and a speck of it is needed to tell the maker about your swap. Start the swap again in a few minutes.');
+
+        T.eq('faucet: sent is no error', E.faucetError({ status: true, message: 'Sent 0.0001 Minima to your address' }), null);
+        T.eq('faucet: its cooldown is not a failure', E.faucetError({ status: false, message: 'Faucet is recharging. Try again in 412 seconds.' }), null);
+        T.eq('faucet: a refusal is its own words', E.faucetError({ status: false, message: 'Node communication failed. Try again later.' }), 'Node communication failed. Try again later.');
+        T.eq('faucet: no reply', E.faucetError(null), 'no answer');
+        T.eq('faucet: a refusal without words', E.faucetError({ status: false }), 'it refused');
+        T.eq('faucet: control characters are cleaned', E.faucetError({ status: false, message: 'bad\nthing' }), 'bad thing');
+
+        var rich = rpc(10n ** 18n, gp);   // gas is never the issue below
+        function buy() { var out = null; E.startBuy(maker, 'USDT', '5', '4.95', false, function (e, h) { out = { e: e, h: h }; }); return out; }
+        var SENT = { status: true, response: '{"status":true,"message":"Sent 0.0001 Minima to your address"}' };
+        var t0 = 1800000000000;
+        E._setNow(function () { return t0; });
+        E._resetFaucet();
+
+        // enough MINIMA → starts; the faucet is not asked; the read went through the take channel's own cmdR
+        wire(rich, { balance: bal('1', '1', '0') }, SENT);
+        res = buy();
+        T.ok('notice: spendable MINIMA starts', res && !res.e && res.h === HASH && touched.indexOf('newContract') >= 0);
+        T.eq('notice: read through AX.mds.cmdR, the take channel', cmds, ['balance tokenid:0x00']);
+        T.eq('notice: faucet not asked', gets, []);
+        restore();
+
+        // still confirming → wait; nothing touched; no faucet
+        wire(rich, { balance: bal('0', '0', '0.0001') }, SENT);
+        res = buy();
+        T.eq('notice: confirming → wait message', res && res.e && res.e.message, E.noticeWaitMessage());
+        T.eq('notice: confirming → nothing touched', touched, []);
+        T.eq('notice: confirming → faucet not asked', gets, []);
+        restore();
+
+        // none → the faucet is asked for the wallet's own address; nothing locked or recorded
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { address: '0xABC', miniaddress: MX } }, SENT);
+        res = buy();
+        T.eq('notice: none → faucet asked message', res && res.e && res.e.message, E.noticeFaucetMessage(MX, null));
+        T.eq('notice: none → the faucet URL carries the full address', gets, ['https://eurobuddha.com/faucet/api/request?address=' + MX]);
+        T.eq('notice: none → balance then getaddress, both on cmdR', cmds, ['balance tokenid:0x00', 'getaddress']);
+        T.eq('notice: none → nothing touched', touched, []);
+        restore();
+
+        // asked within ten minutes → not asked again, same message
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
+        res = buy();
+        T.eq('notice: within 10 min → same message', res && res.e && res.e.message, E.noticeFaucetMessage(MX, null));
+        T.eq('notice: within 10 min → faucet not asked again', gets, []);
+        restore();
+
+        // after ten minutes → asked again; a cooldown reply counts as asked
+        t0 += E.FAUCET_AGAIN_MS;
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, { status: true, response: '{"status":false,"message":"Faucet is recharging. Try again in 412 seconds."}' });
+        res = buy();
+        T.eq('notice: after 10 min → asked again', gets.length, 1);
+        T.eq('notice: cooldown → told it was requested', res && res.e && res.e.message, E.noticeFaucetMessage(MX, null));
+        restore();
+
+        // faucet failures: told to fund by hand, not remembered (the next start asks again)
+        t0 += E.FAUCET_AGAIN_MS;
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, { status: true, response: '{"status":false,"message":"Node communication failed. Try again later."}' });
+        res = buy();
+        T.eq('notice: faucet refusal → fund by hand', res && res.e && res.e.message, E.noticeFaucetMessage(MX, 'Node communication failed. Try again later.'));
+        T.eq('notice: faucet refusal → nothing touched', touched, []);
+        restore();
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, {});
+        res = buy();
+        T.eq('notice: a refusal is not remembered (asked again)', gets.length, 1);
+        T.eq('notice: host refused the URL / no body → no answer', res && res.e && res.e.message, E.noticeFaucetMessage(MX, 'no answer'));
+        restore();
+
+        // a desktop host hands the body over already parsed
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, { response: { status: true, message: 'Sent 0.0001 Minima to your address' } });
+        res = buy();
+        T.eq('notice: parsed body (desktop shape) works', res && res.e && res.e.message, E.noticeFaucetMessage(MX, null));
+        restore();
+        E._resetFaucet();
+
+        // unreadable never blocks a start
+        [['balance read failed', { balance: new Error('down') }],
+         ['no MDS at all', { balance: 'throw' }],
+         ['balance with no rows', { balance: [] }],
+         ['address read failed', { balance: bal('0', '0', '0'), getaddress: new Error('down') }],
+         ['address malformed', { balance: bal('0', '0', '0'), getaddress: { miniaddress: 'Mx..' } }]
+        ].forEach(function (c) {
+            wire(rich, c[1], SENT);
+            res = buy();
+            T.ok('notice: unreadable never blocks: ' + c[0], res && !res.e && res.h === HASH);
+            T.eq('notice: unreadable never asks the faucet: ' + c[0], gets, []);
+            restore();
+        });
+
+        // a sell never needs it; the gas refusal comes first on a buy
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
+        res = null;
+        E.startSell(maker, '1.5', 'USDT', '1.485', false, function (e, h) { res = { e: e, h: h }; });
+        T.ok('notice: a sell is not gated on it', res && !res.e && res.h === HASH && cmds.length === 0 && gets.length === 0);
+        restore();
+        wire(rpc(0n, gp), { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
+        res = buy();
+        T.ok('notice: the gas refusal comes first', res && res.e && res.e.message.indexOf('more ETH for gas') >= 0 && cmds.length === 0 && gets.length === 0);
+        restore();
+
+        // a host that answers a read twice cannot start the swap twice
+        var twice = rpc(10n ** 18n, gp);
+        twice.getBalance = function (a, cb) { cb(null, 10n ** 18n); cb(null, 10n ** 18n); };
+        wire(twice, { balance: bal('1', '1', '0') }, SENT);
+        var starts = 0;
+        E.startBuy(maker, 'USDT', '5', '4.95', false, function (e) { if (!e) starts++; });
+        T.eq('a double answer starts once', [starts, touched.filter(function (x) { return x === 'newContract'; }).length], [1, 1]);
+        restore();
+
+        // through startLeg: refused before the lock, so no take notice is ever sent
+        wire(rich, { balance: bal('0', '0', '0'), getaddress: { miniaddress: MX } }, SENT);
+        res = null;
+        E.startLeg(maker, 'USDT', false, '4.95', '5', { me: { publicId: function () { return 'ME'; } } }, function (e, h) { res = { e: e, h: h }; });
+        T.ok('notice: startLeg buy refused, no lock, no take send', res && res.e && touched.length === 0);
+        restore();
+        E._resetFaucet();
+    } finally { restore(); E._setNow(function () { return Date.now(); }); E._resetFaucet(); }
 })();
