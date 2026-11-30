@@ -125,74 +125,234 @@
             r5 && !r5.e && rows.indexOf('event:HTLC_STARTED:minima:0x' + '34'.repeat(32)) >= 0 && rows.indexOf('status:ERROR') < 0);
         restore();
 
-        // ======================= 1. the SWEEP: part N+1 waits until the wallet can send it =======================
-        var timers, clock, said, legsStarted, sendables;
-        function sweepWire(seq) {
-            timers = []; clock = 1e12; said = []; legsStarted = []; sendables = seq.slice();
+        // ======================= 0.1.79: a sweep part locks exactly its pinned coins; never-locked still applies per part =======================
+        function pinWire(failAt) {
+            var cmds = [];
+            rows = [];
+            globalThis.MDS = { log: function () {}, cmd: function (c, cb) {
+                cmds.push(c);
+                var verb = c.split(' ')[0];
+                if (verb === 'scripts') { var mx = /address:(\S+)/.exec(c)[1]; return cb({ status: true, response: { miniaddress: mx } }); }
+                if (verb === 'runscript' || verb === 'balance' || verb === 'send') return cb({ status: false, error: 'unexpected ' + verb });
+                if (verb === failAt) return cb({ status: false, error: 'Input spent or invalid proof' });
+                if (verb === 'txncheck') return cb({ status: true, response: { valid: { mmrproofs: true, scripts: true, basic: true }, validamounts: true,
+                    allsignaturesvalid: true, validtransaction: true, inputs: 2, scripts: 2 } });
+                if (verb === 'txnpost') return cb({ status: true, response: { txpowid: '0x' + '56'.repeat(32) } });
+                cb({ status: true, response: {} });
+            } };
+            E.configure({ rpc: { getBalance: function (a, cb) { cb(new Error('unread')); }, gasPrice: function (cb) { cb(new Error('unread')); },
+                baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, latestBlockTimestamp: function (cb) { cb(null, 1700000000); } },
+                ethPriv: '0x' + '11'.repeat(32), ethAddr: ME_ETH, myMinimaPk: '0x' + '0b'.repeat(32), myMinimaAddr: 'MxCHANGEADDRESS', onSwapsChanged: function () {} });
+            stub(H, 'generateSecret', function (cb) { cb(null, { secret: '0x' + '77'.repeat(32), hash: HASH }); });
+            stub(H, 'currentBlock', function (cb) { cb(null, 2447500); });
+            stub(DB, 'insertSecret', function (h, x, cb) { rows.push('secret'); cb(null); });
+            stub(DB, 'insertMyHtlc', function (h, a, t, cb) { rows.push('myhtlc'); cb(null); });
+            stub(DB, 'upsertSwap', function (sw, cb) { rows.push('row:' + sw.status); cb(null); });
+            stub(DB, 'logEvent', function (h, ev, tok, amt, note, cb) { rows.push('event:' + ev + ':' + note); cb && cb(null); });
+            stub(DB, 'setSwapStatus', function (h, st, cb) { rows.push('status:' + st); cb && cb(null); });
+            return cmds;
+        }
+        var pin = { ids: ['0x' + 'c1'.repeat(32), '0x' + 'c2'.repeat(32)], sum: '15' }, pr = null;
+        var pc = pinWire(null);
+        E.startSell(maker, '12', 'USDT', '11.88', false, function (e, h) { pr = { e: e, h: h }; }, pin);
+        T.ok('pinned part: locked, HTLC_STARTED with the txpow id', pr && !pr.e && rows.indexOf('event:HTLC_STARTED:0x' + '56'.repeat(32)) >= 0 && pin.sent === true);
+        T.ok('pinned part: exactly its two coins as inputs, change 3 to my address, no node-picked send, no balance read',
+            pc.filter(function (c) { return c.indexOf('txninput ') === 0; }).map(function (c) { return c.split('coinid:')[1]; }).join() === pin.ids.join()
+            && pc.some(function (c) { return /^txnoutput .* amount:3 address:MxCHANGEADDRESS /.test(c); })
+            && pc.some(function (c) { return /^txnoutput .* amount:12 address:/.test(c) && c.indexOf(H.ADDRESS) > 0; })
+            && !pc.some(function (c) { return /^(send|balance) /.test(c); }));
+        restore();
+        pin = { ids: ['0x' + 'c1'.repeat(32)], sum: '15' }; pr = null; pc = pinWire('txninput');
+        E.startSell(maker, '12', 'USDT', '11.88', false, function (e, h) { pr = { e: e, h: h }; }, pin);
+        T.ok('pinned part refused in the build (nothing posted): row closed never-locked, the coins free again',
+            pr && pr.e && /^Not started, nothing was locked\. The node refused the lock: cmd failed: txninput/.test(pr.e.message)
+            && rows.indexOf('status:ERROR') >= 0 && pin.sent === false && pc.some(function (c) { return c.indexOf('txndelete ') === 0; }));
+        restore();
+        pin = { ids: ['0x' + 'c1'.repeat(32)], sum: '15' }; pr = null; pc = pinWire('txnpost');
+        E.startSell(maker, '12', 'USDT', '11.88', false, function (e, h) { pr = { e: e, h: h }; }, pin);
+        T.ok('pinned part whose txnpost failed (may have broadcast): row stays OPEN, the coins stay reserved',
+            pr && pr.e && /^POSTED:/.test(pr.e.message) && rows.indexOf('status:ERROR') < 0 && pin.sent === true);
+        restore();
+
+        // ======================= 0.1.79: the SELL sweep — independent parts, best price first, in parallel =======================
+        // (0.1.78's sequential "part N+1 after part N confirms" tests are replaced: the owner's rule replaced that design)
+        var timers, clock, said, started, coinsNow, coinReads;
+        function coin(id, amt) { return { coinid: id, tokenamount: amt, amount: amt, tokenid: MX }; }
+        function sweepWire(coinSeq) {
+            timers = []; clock = 1e12; said = []; started = []; coinReads = 0;
+            coinsNow = coinSeq;
             E._setLater(function (fn, ms) { timers.push({ fn: fn, ms: ms }); });
             E._setNow(function () { return clock; });
-            globalThis.MDS = { log: function () {}, cmd: function (c, cb) {
-                if (c.indexOf('balance tokenid:' + MX) !== 0) return cb({ status: false, error: 'unexpected ' + c });
-                var v = sendables.length > 1 ? sendables.shift() : sendables[0];
-                if (v instanceof Error) return cb({ status: false, error: v.message });
-                cb({ status: true, response: [{ tokenid: MX, sendable: v, confirmed: '200', unconfirmed: '14.4', coins: '2' }] });
-            } };
-            stub(E, 'startLeg', function (mk, sym, sellMinima, minima, usdt, hooks, cb) { legsStarted.push(minima); cb(null, '0x' + String(legsStarted.length).repeat(64)); });
-            stub(E, 'confirmMyLock', function (h, minimaLeg, cb) { cb(true); });
+            stub(H, 'mySpendableCoins', function (tok, cb) {
+                coinReads++;
+                var v = typeof coinsNow === 'function' ? coinsNow(coinReads) : coinsNow;
+                if (v instanceof Error) return cb(v);
+                cb(null, v);
+            });
+            // startLeg is held open: each part's lock finishes when the test says so (it marks its coins sent, as startSell does)
+            stub(E, 'startLeg', function (mk, sym, sellMinima, minima, usdt, hooks, cb) {
+                started.push({ minima: minima, coins: hooks.coins, done: function (err) { if (!err || err.sent) hooks.coins.sent = true; cb(err || null, err ? undefined : '0xh'); } });
+            });
         }
-        /** run the next pending timer after `ms` of clock */
         function tick() { var t = timers.shift(); if (!t) return false; clock += t.ms; t.fn(); return true; }
+        function last() { return said[said.length - 1]; }
         var EVID = [{ maker: maker, minima: '0.007708', usdt: '0.0077' }, { maker: maker, minima: '110.092292', usdt: '110.0' }];
+        var M3 = [{ maker: maker, minima: '10', usdt: '9.9' }, { maker: maker, minima: '20', usdt: '19.7' }, { maker: maker, minima: '30', usdt: '29.4' }];
 
-        // the evidence case: part 1 locks, its change is not spendable yet → part 2 WAITS, then goes once sendable covers it
-        sweepWire(['95.68826522', '95.68826522', '110.10']);
-        E.sweepSell(EVID, function () { return {}; }, function (t) { said.push(t); });
-        T.eq('sweep: part 1 locked, part 2 NOT started while sendable 95.68826522 < 110.092292', legsStarted, ['0.007708']);
-        T.eq('sweep: the wait is said once, with exact figures', said, ['Locking part 1/2…',
-            'Part 1/2 locked. Waiting for your wallet to be able to send part 2 (have 95.68826522 MxUSD, need 110.092292 MxUSD)…']);
-        T.eq('sweep: polled every SENDABLE_POLL_MS (10 s)', timers.map(function (t) { return t.ms; }), [E.SENDABLE_POLL_MS]);
-        tick();
-        T.eq('sweep: still short at the next poll → still waiting', legsStarted, ['0.007708']);
-        tick();
-        T.eq('sweep: sendable 110.10 covers 110.092292 → part 2 goes, sweep done', [legsStarted, said[said.length - 1]],
-            [['0.007708', '110.092292'], '✓ Sweep done — 2/2 parts locked.']);
+        // three parts, three separate coins: all three lock in the SAME tick, best price first, each on its own coin
+        sweepWire([coin('0xC30', '30'), coin('0xC10', '10'), coin('0xC20', '20')]);
+        E.sweepSell(M3, function () { return {}; }, function (t) { said.push(t); });
+        T.eq('parallel: all three parts start at once, in best-price (plan) order, before any finishes',
+            started.map(function (x) { return [x.minima, x.coins.ids]; }), [['10', ['0xC10']], ['20', ['0xC20']], ['30', ['0xC30']]]);
+        T.eq('parallel: one coin read, no timer', [coinReads, timers.length], [1, 0]);
+        started[2].done(); started[0].done(); started[1].done();
+        T.eq('parallel: the result names every part', last(),
+            'Sweep finished — part 1/3 (10 MxUSD): locked · part 2/3 (20 MxUSD): locked · part 3/3 (30 MxUSD): locked');
         restore();
 
-        // ... and when the change never becomes spendable: STOP after ~5 min, say exactly what was sent and why
-        sweepWire(['95.68826522']);
+        // the 30 Nov case: one 110.1 coin. The best-priced 0.007708 part takes it and locks; the 110.092292 part needs
+        // that lock's change, WAITS, and locks once the change coin is 3 deep
+        var CHANGE = '110.092292';   // 110.1 - 0.007708
+        sweepWire(function (n) { return n === 1 ? [coin('0xBIG', '110.1')] : n < 4 ? [] : [coin('0xCHG', CHANGE)]; });
         E.sweepSell(EVID, function () { return {}; }, function (t) { said.push(t); });
+        T.eq('30 Nov: the best-priced part locks first, on the only coin', started.map(function (x) { return [x.minima, x.coins.ids]; }), [['0.007708', ['0xBIG']]]);
+        T.eq('30 Nov: the other part waits for change, with exact figures', last(),
+            'Sweep in progress — part 1/2 (0.007708 MxUSD): locking… · part 2/2 (110.092292 MxUSD): waiting for change — have 0 MxUSD, need 110.092292 MxUSD');
+        started[0].done();
+        tick(); tick();
+        T.eq('30 Nov: still waiting while the change is under 3 confirmations', started.length, 1);
+        tick();
+        T.eq('30 Nov: the change coin is spendable → part 2 locks on it', started.map(function (x) { return x.coins.ids[0]; }), ['0xBIG', '0xCHG']);
+        started[1].done();
+        T.eq('30 Nov: the result', last(), 'Sweep finished — part 1/2 (0.007708 MxUSD): locked · part 2/2 (110.092292 MxUSD): locked after waiting for change');
+        restore();
+
+        // a refused middle part never stops the parts after it; its failure text is its own, not the sweep's
+        sweepWire([coin('0xA', '10'), coin('0xB', '20'), coin('0xC', '30')]);
+        E.sweepSell(M3, function () { return {}; }, function (t) { said.push(t); });
+        started[1].done(new Error('Not started, nothing was locked. The node refused the lock: Input spent or invalid proof. Nothing was posted.'));
+        started[0].done(); started[2].done();
+        T.eq('refused middle part: parts 1 and 3 lock, part 2 says why in its own words', last(),
+            'Sweep finished — part 1/3 (10 MxUSD): locked · part 2/3 (20 MxUSD): did not lock — Not started, nothing was locked. The node refused the lock: Input spent or invalid proof. Nothing was posted. · part 3/3 (30 MxUSD): locked');
+        restore();
+
+        // a part that sent nothing frees its coins at once: a waiting part can take them on the next poll
+        sweepWire([coin('0xONLY', '25')]);
+        E.sweepSell([{ maker: maker, minima: '10', usdt: '9.9' }, { maker: maker, minima: '20', usdt: '19.7' }], function () { return {}; }, function (t) { said.push(t); });
+        started[0].done(new Error('that market was just withdrawn — refreshing the book, try again in a moment'));
+        tick();
+        T.eq('released: part 1 sent nothing → its coin funds part 2', started.map(function (x) { return [x.minima, x.coins.ids]; }), [['10', ['0xONLY']], ['20', ['0xONLY']]]);
+        restore();
+        // ... but coins of a part that MAY have gone out (unknown outcome) are never assigned again
+        sweepWire([coin('0xONLY', '25')]);
+        E.sweepSell([{ maker: maker, minima: '10', usdt: '9.9' }, { maker: maker, minima: '20', usdt: '19.7' }], function () { return {}; }, function (t) { said.push(t); });
+        var unk = new Error('POSTED:cmd failed: txnpost — no reason given'); unk.sent = true;
+        started[0].done(unk);
+        while (tick()) { }
+        T.ok('reserved: a part with an unknown outcome keeps its coin; the other is never given it', started.length === 1
+            && /part 2\/2 \(20 MxUSD\): NOT sent — the change from the other parts had not become spendable within 5 minutes: have 0 MxUSD, need 20 MxUSD$/.test(last()));
+        restore();
+
+        // the timeout path: change never spendable → NOT sent after the bounded wait, with have/need; the rest unaffected
+        sweepWire(function (n) { return n === 1 ? [coin('0xBIG', '110.1')] : [coin('0xOTHER', '95.68826522')]; });
+        E.sweepSell(EVID, function () { return {}; }, function (t) { said.push(t); });
+        started[0].done();
         var polls = 0; while (tick()) polls++;
-        T.eq('sweep timeout: part 2 never sent', legsStarted, ['0.007708']);
-        T.eq('sweep timeout: bounded at SENDABLE_WAIT_MS (5 min) of 10 s polls', [E.SENDABLE_WAIT_MS, polls], [300000, 30]);
-        T.eq('sweep timeout: the stop says how many parts were sent, that the rest were NOT, and why with exact figures', said[said.length - 1],
-            'Sweep stopped: 1 of 2 parts sent; part 2 was NOT sent. The change from the earlier parts had not become spendable within 5 minutes: '
-            + 'have 95.68826522 MxUSD, need 110.092292 MxUSD. Coins that arrived in the last 3 blocks — such as the change from a swap you just '
-            + 'started — can be sent only once they have 3 confirmations (about 3 minutes). Start the rest again once your balance shows it.');
+        T.eq('timeout: bounded at SENDABLE_WAIT_MS (5 min) of 10 s polls; part 2 never started', [E.SENDABLE_WAIT_MS, polls, started.length], [300000, 30, 1]);
+        T.eq('timeout: the result names both parts, part 2 NOT sent with exact have/need', last(),
+            'Sweep finished — part 1/2 (0.007708 MxUSD): locked · part 2/2 (110.092292 MxUSD): NOT sent — the change from the other parts had not become spendable within 5 minutes: have 95.68826522 MxUSD, need 110.092292 MxUSD');
         restore();
 
-        // three parts, stopped before part 2: both remaining parts are named
-        sweepWire(['5']);
-        E.sweepSell([EVID[0], EVID[1], { maker: maker, minima: '20', usdt: '20' }], function () { return {}; }, function (t) { said.push(t); });
-        while (tick()) { }
-        T.ok('sweep timeout (3 parts): "parts 2–3 were NOT sent"', said[said.length - 1].indexOf('Sweep stopped: 1 of 3 parts sent; parts 2–3 were NOT sent.') === 0);
+        // a wallet that cannot fund a part at all: reported at once, the rest carry on
+        sweepWire([coin('0xA', '10')]);
+        E.sweepSell([{ maker: maker, minima: '500', usdt: '495' }, { maker: maker, minima: '10', usdt: '9.9' }], function () { return {}; }, function (t) { said.push(t); });
+        T.eq('cannot fund: part 1 (500) waits only because part 2 is locking; part 2 locks', started.map(function (x) { return x.minima; }), ['10']);
+        restore();
+        sweepWire([coin('0xA', '10')]);
+        E.sweepSell([{ maker: maker, minima: '500', usdt: '495' }], function () { return {}; }, function (t) { said.push(t); });
+        T.eq('cannot fund, nothing in flight: NOT sent at once, have/need', [started.length, timers.length, last()],
+            [0, 0, 'Sweep finished — part 1/1 (500 MxUSD): NOT sent — your wallet cannot fund it: have 10 MxUSD, need 500 MxUSD']);
+        restore();
+        // an unreadable wallet is waited out, not given up on after one read
+        sweepWire(function (n) { return n < 3 ? new Error('coins: invalid reply') : [coin('0xA', '10')]; });
+        E.sweepSell([{ maker: maker, minima: '10', usdt: '9.9' }], function () { return {}; }, function (t) { said.push(t); });
+        T.ok('unreadable: waiting, nothing started', started.length === 0 && /waiting for change — your coins could not be read \(coins: invalid reply\)/.test(last()));
+        tick(); tick();
+        T.eq('unreadable: locks once the coins read', started.map(function (x) { return x.coins.ids; }), [['0xA']]);
         restore();
 
-        // an unreadable balance waits too, and a timeout says it could not be read (nothing is sent blind)
-        sweepWire([new Error('down')]);
-        E.sweepSell(EVID, function () { return {}; }, function (t) { said.push(t); });
-        while (tick()) { }
-        T.eq('sweep: unreadable throughout → stopped, part 2 not sent, said plainly', [legsStarted, said[said.length - 1]],
-            [['0.007708'], 'Sweep stopped: 1 of 2 parts sent; part 2 was NOT sent. Your wallet balance could not be read for 5 minutes. Start the rest again once your balance shows it.']);
+        // the coin read is 3 deep and excludes coins spent in the mempool
+        var coinCmd = null;
+        stub(AX.mds, 'cmdR', function (c, cb) {
+            if (c.indexOf('balance ') === 0) return cb(null, [{ coins: '1', sendable: '5', confirmed: '5', unconfirmed: '0', tokenid: MX }], { status: true });
+            coinCmd = c; cb(null, [], { status: true });
+        });
+        H.mySpendableCoins(MX, function () {});
+        T.eq('coins read: relevant, sendable, coinage:3, checkmempool', coinCmd, 'coins relevant:true sendable:true tokenid:' + MX + ' coinage:3 checkmempool:true');
         restore();
 
-        // the existing confirmation gate still comes first: an unconfirmed part 1 stops the sweep without a balance read
-        sweepWire(['500']);
-        var reads = 0, mdsCmd = globalThis.MDS.cmd; globalThis.MDS.cmd = function (c, cb) { reads++; mdsCmd(c, cb); };
-        stub(E, 'confirmMyLock', function (h, minimaLeg, cb) { cb(false); });
-        E.sweepSell(EVID, function () { return {}; }, function (t) { said.push(t); });
-        while (tick()) { }
-        T.eq('sweep: part 1 never confirms → stopped as before, no balance read, part 2 not sent', [legsStarted, reads, said[said.length - 1]],
-            [['0.007708'], 0, 'Locked 1/2 parts — part 1 is still confirming; remaining parts not sent. Try again shortly.']);
+        // ---- property: no coin is ever assigned to two parts; each pick covers its part; best price keeps priority ----
+        var seed = 20261130;
+        function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
+        function dec() { return String(Math.floor(rnd() * 5000) / 100 + 0.000001 * Math.floor(rnd() * 3)); }
+        var bad = 0, trials = 400;
+        for (var tr = 0; tr < trials; tr++) {
+            var cs = [], nc = Math.floor(rnd() * 12), np = 1 + Math.floor(rnd() * 6), needs = [], res = {};
+            for (var ci = 0; ci < nc; ci++) cs.push(coin('0x' + tr + '_' + ci, AX.dec.floorDp(dec(), 6)));
+            if (rnd() < 0.2 && cs.length) cs.push(cs[0]);   // a duplicated row must not be used twice either
+            for (var pi = 0; pi < np; pi++) needs.push(AX.dec.floorDp(dec(), 6));
+            var a = E.assignCoins(cs, needs, rnd() < 0.3 && cs.length ? (res[cs[0].coinid] = true, res) : {});
+            var seen = {};
+            a.picks.forEach(function (pk, k) {
+                if (!pk) return;
+                var sum = '0';
+                pk.ids.forEach(function (id) {
+                    if (seen[id] || res[id]) bad++;
+                    seen[id] = true;
+                    var c = cs.filter(function (x) { return x.coinid === id; })[0];
+                    sum = AX.dec.sub(sum, AX.dec.sub('0', c.tokenamount));
+                });
+                if (AX.dec.sub(sum, needs[k]).charAt(0) === '-' || /[1-9]/.test(AX.dec.sub(sum, pk.sum))) bad++;   // covers, and sum is exact
+            });
+        }
+        T.eq('property (' + trials + ' random coin sets × part sizes): no coin in two parts, none reserved, every pick covers its part', bad, 0);
+        T.eq('assign: best fit — the smallest single coin that covers', E.assignCoins([coin('a', '50'), coin('b', '12'), coin('c', '11')], ['10.5'], {}).picks[0].ids, ['c']);
+        T.eq('assign: an earlier unfundable part takes nothing and does not block a later one',
+            E.assignCoins([coin('a', '5'), coin('b', '6')], ['100', '6'], {}).picks.map(function (p) { return p && p.ids; }), [null, ['b']]);
+
+        // ======================= the BUY sweep: best price first, one at a time, parts independent =======================
+        function buyWire() {
+            timers = []; clock = 1e12; said = []; started = [];
+            E._setLater(function (fn, ms) { timers.push({ fn: fn, ms: ms }); });
+            E._setNow(function () { return clock; });
+            stub(E, 'startLeg', function (mk, sym, sellMinima, minima, usdt, hooks, cb) { started.push({ usdt: usdt, hooks: hooks, cb: cb }); });
+        }
+        var B3 = [{ maker: maker, minima: '10', usdt: '10.1' }, { maker: maker, minima: '20', usdt: '20.2' }, { maker: maker, minima: '30', usdt: '30.3' }];
+        buyWire();
+        E.sweepBuy(B3, function () { return {}; }, function (t) { said.push(t); });
+        T.eq('buy: still one at a time (the notice MINIMA and the gas are per wallet)', started.length, 1);
+        started[0].cb(null, '0xh1'); started[0].hooks.onNote('buy-notified');
+        T.eq('buy: the next part starts once the previous maker was told', started.length, 2);
+        started[1].cb(new Error('Not started, nothing was locked. The smallest swap is $1; this one is worth $0.5.'));
+        T.eq('buy: a refused part does not stop the next', started.length, 3);
+        started[2].cb(null, '0xh3'); started[2].hooks.onNote('buy-notify-failed:take send: down');
+        T.eq('buy: the result names every part, each in its own words', last(),
+            'Buy sweep finished — part 1/3 (10.1 USDT): locked, maker notified · part 2/3 (20.2 USDT): did not lock — Not started, nothing was locked. The smallest swap is $1; this one is worth $0.5. · part 3/3 (30.3 USDT): locked, but its maker could not be told (take send: down) — it refunds by itself after its timelock');
+        restore();
+        buyWire();
+        E.sweepBuy(B3.slice(0, 2), function () { return {}; }, function (t) { said.push(t); });
+        started[0].cb(new Error(E.noticeWaitMessage()));
+        T.eq('buy: notice MINIMA still confirming → that part waits and retries (nothing locked), the next is not started yet', [started.length, timers.length], [1, 1]);
+        tick();
+        started[1].cb(null, '0xh'); started[1].hooks.onNote('buy-notified');
+        T.eq('buy: retried and locked, then the next part goes', started.length, 3);
+        restore();
+        buyWire();
+        E.sweepBuy(B3.slice(0, 1), function () { return {}; }, function (t) { said.push(t); });
+        started[0].cb(new Error(E.noticeWaitMessage()));
+        while (timers.length) { tick(); var s0 = started[started.length - 1]; s0.cb(new Error(E.noticeWaitMessage())); }
+        T.ok('buy: the MINIMA wait is bounded (5 min), then the part did not lock with its own words',
+            started.length === 31 && last().indexOf('part 1/1 (10.1 USDT): did not lock — ' + E.noticeWaitMessage()) > 0);
         restore();
         E._setLater(null); E._setNow(Date.now);
 

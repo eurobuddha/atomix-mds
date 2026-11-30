@@ -74,7 +74,7 @@ function configureEngines() {
         notify: notifyLog,
         onSwapsChanged: function () { }
     });
-    AX.engine.configure({ rpc: RPC, ethPriv: CTX.eth.privKey, ethAddr: CTX.eth.address, myMinimaPk: CTX.htlc.publickey, onSwapsChanged: function () { } });
+    AX.engine.configure({ rpc: RPC, ethPriv: CTX.eth.privKey, ethAddr: CTX.eth.address, myMinimaPk: CTX.htlc.publickey, myMinimaAddr: CTX.htlc.miniaddress, onSwapsChanged: function () { } });
     AX.otc.configure({
         identity: AX.boot.activeIdentity(CTX), myMinimaPk: CTX.htlc.publickey, ethAddr: CTX.eth.address,
         notify: notifyLog, onDealsChanged: function () { },
