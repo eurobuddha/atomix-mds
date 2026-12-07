@@ -18,7 +18,11 @@
     T.ok('signgate: balance is not gated', !G.signs('balance'));
     T.ok('signgate: coins is not gated', !G.signs('coins relevant:true'));
     T.ok('signgate: block is not gated', !G.signs('block'));
-    T.ok('signgate: txnlist is not gated', !G.signs('txnlist'));
+    // 0.1.89: every txn* command is gated (the node's TxnDB is one unsynchronised list; proven live 7 Dec 2026)
+    ['txncreate id:a', 'txninput id:a coinid:0x01', 'txnstate id:a port:99 value:0x01', 'txnoutput id:a amount:1 address:Mx00 tokenid:0x00',
+        'txnbasics id:a', 'txncheck id:a', 'txnpost id:a mine:true txndelete:true', 'txndelete id:a', 'txnlist'].forEach(function (c) {
+        T.ok('signgate: ' + c.split(' ')[0] + ' is gated (node TxnDB is not thread-safe)', G.signs(c));
+    });
     T.ok('signgate: null is not gated', !G.signs(null));
 
     // `sendpoll` starts with "send" but is a different command; documenting current behaviour — it is

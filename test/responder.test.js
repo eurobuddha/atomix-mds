@@ -259,7 +259,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         stub(DB, 'deleteSwap', function (h, cb) { delete rows[h]; cb && cb(null); });
         stub(DB, 'logEvent', function (h, ev, a, b, c, cb) { cb && cb(null); });
         stub(EO, 'ensureAllowance', function (ops, tok, need, cb) { cb(null, true); });
-        stub(EO, 'make', function () { return { newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) {
+        stub(EO, 'make', function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) {
             nc++; var e = new Error('ETH_FEE_REFUSED: test quote'); e.feeRefused = true; cb(e); } }; });
         R._reset();
         R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, Math.floor(Date.now() / 1000)); } }, ethPriv: '0x' + '11'.repeat(32),

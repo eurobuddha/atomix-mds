@@ -46,7 +46,7 @@
         DB.getSwap = function (h, cb) { cb(null, rows[h] || null); }; DB.upsertSwap = function (s, cb) { rows[s.hash] = s; cb && cb(null); };
         DB.deleteSwap = function (h, cb) { delete rows[h]; cb && cb(null); };
         EO.ensureAllowance = function (o, t, n, cb) { cb(null, true); };
-        EO.make = function () { return { newContract: function () { sent++; arguments[arguments.length - 1](null, '0x' + 'f0'.repeat(32)); }, getContract: function (c, cb) { cb(null, null); } }; };
+        EO.make = function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, newContract: function () { sent++; arguments[arguments.length - 1](null, '0x' + 'f0'.repeat(32)); }, getContract: function (c, cb) { cb(null, null); } }; };
         A.responder._reset();
         A.responder.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, Math.floor(clock.t / 1000)); } }, ethPriv: '0x' + '11'.repeat(32),
             ethAddr: '0xMAKERETH', myMinimaPk: MYPK, myMinimaAddr: 'MxADDR', getOrder: function () { return A.maker.currentOrder(); }, notify: noop, onSwapsChanged: noop });

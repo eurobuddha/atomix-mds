@@ -79,6 +79,7 @@
     stub(EO, 'make', function (r, p, a) {   // the real ethops (newContract → ethtx), with getContract read from the fake node
         var o = realMake(r, p, a);
         o.getContract = function (cid, cb) { cb(null, !node.primaryLags && node.contracts[String(cid).toLowerCase()] ? { owner: ME } : null); };
+        o.balanceOf = function (t, cb) { cb(null, 10n ** 30n); };   // 0.1.89: the maker's USDT covers every lock here
         return o;
     });
     var realNc = EH.newContract, realSign = AX.eth.signLegacyTx;

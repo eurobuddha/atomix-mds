@@ -108,9 +108,10 @@
         E.configure({ rpc: rpcSpy, ethPriv: '0x' + '11'.repeat(32), ethAddr: '0x8f3cf7ad23cd3cadbd9735aff958023239c6a063', myMinimaPk: '0x0B0B' });
         var shown = null; B.scan(function (e, b) { shown = b; });
         var maker = shown[SIGNER], withdrawnSeen = 0;
+        maker.cid = '0x' + 'ab'.repeat(64);   // 0.1.89: a buy is told to the maker first, so it needs one it can tell
         // the app's hook: a fresh scan right before the lock (lib/app.js makeHooks)
         var hooks = { makerLive: function (cb) { B.scan(function (err, b) { cb(!err && B.makerLive(b[maker.signerPk], false)); }); },
-            onWithdrawn: function () { withdrawnSeen++; } };
+            onWithdrawn: function () { withdrawnSeen++; }, me: { publicId: function () { return '0x' + '01'.repeat(64); } } };   // 0.1.89: a buy needs a maker it can tell
         var res = null; touched = [];
         E.startLeg(maker, 'USDT', false, '10', '10.1', hooks, function (e, h) { res = { e: e, h: h }; });
         T.ok('take at age 24: the guard passes and the start goes on (to the gas read)', touched.indexOf('rpc.balance') >= 0 && !(res && res.e && /withdrawn/.test(res.e.message)));

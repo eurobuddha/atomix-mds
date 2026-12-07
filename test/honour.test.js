@@ -38,7 +38,7 @@
     stub(DB, 'deleteSwap', function (h, cb) { delete swaps[DB.norm(h)]; cb && cb(null); });
     stub(EO, 'ensureAllowance', function (o, t, n, cb) { cb(null, true); });
     var contracts = {};
-    stub(EO, 'make', function () { return {
+    stub(EO, 'make', function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, 
         newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) { locked[DB.norm(h)] = (locked[DB.norm(h)] || 0) + 1; cb(null, '0x' + 'f0'.repeat(32)); },
         getContract: function (cid, cb) { cb(null, contracts[cid] || null); } }; });
     stub(H, 'tokenBalance', function (t, cb) { cb(new Error('not read in this test')); });   // wallet keeper: no plan
@@ -337,7 +337,7 @@
         T.eq('no live order: the reason says so', evsOf(none.state['5'], DB.EV_DECLINED).map(function (e) { return e.note; }), ['Not answered: this maker has no live order.']);
         // CP_LOCK_BURST: waiting its turn is not a decline
         reset(); poll(6200); pub(O1);
-        stub(EO, 'make', function () { return { newContract: function () { /* in flight: never answers */ } }; });
+        stub(EO, 'make', function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, newContract: function () { /* in flight: never answers */ } }; });
         var w1 = lock('21', 6200, '14.256'), w2 = lock('22', 6200, '14.256'), w3 = lock('23', 6200, '14.256');
         poll(6201, [w1, w2, w3]);
         T.eq('burst full: the third lock waits — no decline recorded', evsOf(w3.state['5'], DB.EV_DECLINED).length, 0);
