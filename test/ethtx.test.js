@@ -264,6 +264,31 @@
             t = t1 + 60000; mode = ['nonce too low']; send(outF);               // 8 refused as taken → skipped (next 9)
             t = t1 + ETX.STALE_MS; mode = []; send(outF);
             T.eq('B1 (f): a skipped slot does not postpone the heal: at STALE_MS after the last sync the send heals to pending', signed, [7, 8, 7]);
+
+            // (g) 0.1.92 (third review T1): a lock with a deadline whose answer was lost, then the deadline passes. A later
+            //     unrelated send must NOT re-broadcast the expired lock's bytes: it takes that nonce itself (filling the gap,
+            //     or replacing the expired lock in the pools). 0.1.91 re-broadcast the expired lock first.
+            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            var outG = [], dl = t + 30000;   // the deadline passes 30 s after the lost answer (inside STALE_MS)
+            var lockAuth = function () { return t > dl ? 'the notice-to-lock deadline passed' : null; };
+            mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outG.push(e || h); }, lockAuth);
+            var lockRaw = sent[0];
+            t = dl + 1000; mode = []; send(outG);
+            T.eq('T1: after its deadline the lost lock is never re-broadcast; the next send signs ITS nonce (7) and fills the gap',
+                [sent.indexOf(lockRaw, 1), signed, typeof outG[1]], [-1, [7, 7], 'string']);
+            mode = []; send(outG);
+            T.eq('T1: the gap is settled: the following send signs 8, and the expired lock is still never sent again',
+                [signed[2], sent.filter(function (r) { return r === lockRaw; }).length], [8, 1]);
+            // the expired lock may already sit in a pool at a higher price: our fill is refused as underpriced → forget it
+            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            var outH = []; dl = t + 30000; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock2', 0n, 100000n, function (e, h) { outH.push(e || h); }, lockAuth);
+            lockRaw = sent[0];
+            t = dl + 1000; mode = ['replacement transaction underpriced']; send(outH);
+            mode = []; send(outH);
+            T.eq('T1: an expired lock held in a pool (fill refused, slot taken): forgotten, never re-sent; the next send signs 8',
+                [sent.filter(function (r) { return r === lockRaw; }).length, signed, typeof outH[2]], [1, [7, 7, 8], 'string']);
         } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); }
     }
 

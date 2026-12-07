@@ -7,12 +7,15 @@
     var noop = function () {};
 
     function world() {
-        var w = { t: 1e12, sql: SQL_DB(), hold: null, held: [], sent: [], ncHold: false, ncHeld: [], balHold: false, balHeld: [], failSwapWrite: false, n: 0 };
+        var w = { t: 1e12, sql: SQL_DB(), hold: null, held: [], sent: [], ncHold: false, ncHeld: [], balHold: false, balHeld: [], failSwapWrite: false, n: 0,
+            failReadAfterInsert: false, failNextRead: false };
         // every engine's MDS.sql: the shared database, with a test gate that can hold (or fail) a write to `swaps`
         w.gatedSql = function (q, cb) {
             var swapWrite = /^\s*(INSERT|MERGE)\s+INTO\s+`swaps`/i.test(q);
             if (swapWrite && w.failSwapWrite) return cb({ status: false, error: 'disk full' });
             if (swapWrite && w.hold) { w.hold = null; return w.held.push(function () { w.sql(q, cb); }); }
+            if (/^\s*INSERT\s+INTO\s+`swaps`/i.test(q) && w.failReadAfterInsert) { w.failReadAfterInsert = false; w.failNextRead = true; }
+            else if (w.failNextRead && /^\s*SELECT \* FROM `swaps` WHERE `hash`/i.test(q)) { w.failNextRead = false; return cb({ status: false, error: 'read failed' }); }
             w.sql(q, cb);
         };
         return w;
@@ -90,7 +93,7 @@
 
     // the page waits for the lease (it has timers): its buy is checked after the service's 60, so refused short, never 120
     w = world(); var timers = [];
-    svc = engine(w, 's'); page = engine(w, 'p', { setTimeout: function (fn) { timers.push(fn); } });
+    svc = engine(w, 's'); page = engine(w, 'p', { setTimeout: function (fn, ms) { if (ms === 1000) timers.push(fn); } });   // the 1 s busy retries (not the gate's own timeout)
     w.balHold = true;
     maker(svc, 'b3', 60);
     var t8 = null;
@@ -142,4 +145,36 @@
     maker(D, 'e1', 60);
     T.eq('N2: a buy refused before signing (nothing locked) is closed (ERROR + never-locked evidence) and no longer withholds USDT: the maker answers 60',
         [!!(t7 && t7.e && t7.e.nothingLocked), r7 && r7.status, w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, 'ERROR', ['d:60']]);
+    // ===== 0.1.92, third review T2: ownership is a unique id, not the `created` timestamp two contexts can share =====
+    w = world(); var A1 = engine(w, 'a'), B1 = engine(w, 'b');
+    function resRow() { return { hash: '0x' + 'f1'.repeat(32), role: 'RESPONDER', direction: 'MINIMA_TO_ERC20', sellToken: 'USDT', sellAmount: '60',
+        buyToken: 'MxUSD', buyAmount: '20000', counterparty: '0x' + 'ee'.repeat(20), status: 'LOCKED', contractId: '', myTimelock: 1, myLegIsMinima: false }; }
+    var rA = resRow(), rB = resRow(), ra = null, rb = null;
+    A1.ethops.reserveUsdt(A1.ethops.make(), rA, 60n * USDT, function (e) { ra = e ? e.message : 'ok'; });
+    B1.ethops.reserveUsdt(B1.ethops.make(), rB, 60n * USDT, function (e) { rb = e ? e.message : 'ok'; });   // same hash, same ms
+    var stored = rowOf(A1, rA.hash);
+    T.eq('T2: two contexts reserve one hashlock in the same millisecond: only the first owns it; the second is refused and leaves the first\'s row',
+        [ra, rb !== 'ok', !!stored && stored.sellAmount], ['ok', true, '60']);
+
+    // ===== T3: a committed reservation whose read-back failed is removed (nothing locked, nothing withheld) =====
+    w = world(); D = engine(w, 'd');
+    w.failReadAfterInsert = true;
+    var t9 = taker(D, 60);
+    var r9 = rowOf(D, '0x' + ('6401').repeat(16));
+    maker(D, 'e2', 60);
+    T.eq('T3: the buy\'s reservation committed but its read-back failed: refused, its row removed, and the maker still answers 60 against 100',
+        [!!(t9 && t9.e && t9.e.nothingLocked), r9, w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, null, ['d:60']]);
+
+    // ===== T4: a hung step is given up by a timer, so the buys queued behind it are answered without a new request =====
+    w = world(); var gate = [];
+    page = engine(w, 'p', { setTimeout: function (fn, ms) { if (ms > 1000) gate.push(fn); } });
+    w.balHold = true;                                      // the first buy's balance read never answers
+    var outs = [];
+    for (var q = 0; q < 4; q++) page.engine.startBuy({ mpk: '0xMAKERMPK', eth: '0x' + 'ab'.repeat(20) }, 'USDT', '60', '20000', false,
+        (function (q) { return function (e) { outs[q] = e ? (/USDT is short/.test(e.message) ? 'short' : 'refused') : 'ok'; }; })(q));
+    var before = outs.filter(Boolean).length;
+    w.t += 3 * 60 * 1000;
+    while (gate.length) gate.shift()();
+    T.eq('T4: three minutes after a step hung, the timer gave it up: every queued buy is answered (one 60 locks, the rest short), none waits for a fifth request',
+        [before, outs, w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [0, ['refused', 'ok', 'short', 'short'], ['p:60']]);
 })();

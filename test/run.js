@@ -45,10 +45,10 @@ vm.runInContext('AX.sodium.setPRNG(__fill)', Object.assign(ctx, { __fill: (x, n)
 // (nothing written over an existing row; mine = this attempt's row is the one stored). Unstubbed, the real SQL runs.
 const SEAM = `(function (DB) {
     var realUpsert = DB.upsertSwap, realGet = DB.getSwap, realInsert = DB.insertSwapIfAbsent, realDel = DB.deleteSwap, realDelIf = DB.deleteSwapIf;
-    DB.deleteSwapIf = function (h, created, cb) {
-        if (DB.deleteSwap === realDel) return realDelIf(h, created, cb);
+    DB.deleteSwapIf = function (h, resId, cb) {
+        if (DB.deleteSwap === realDel) return realDelIf(h, resId, cb);
         if (DB.getSwap === realGet) return DB.deleteSwap(h, cb);
-        DB.getSwap(h, function (e, r) { if (e || !r || Number(r.created) !== Number(created)) return cb && cb(e || null); DB.deleteSwap(h, cb); });
+        DB.getSwap(h, function (e, r) { if (e || !r || (r.resId || '') !== (resId || '')) return cb && cb(e || null); DB.deleteSwap(h, cb); });
     };
     DB.insertSwapIfAbsent = function (s, cond, cb) {
         if (DB.upsertSwap === realUpsert) return realInsert(s, cond, cb);

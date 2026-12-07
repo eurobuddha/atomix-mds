@@ -256,7 +256,7 @@
         rpc.callOn = function (ep, m, prm, cb) { if (m === 'eth_getBlockByNumber' && !heldProof.length) return heldProof.push(function () { realOn(ep, m, prm, cb); }); realOn(ep, m, prm, cb); };
         poll(1102, [Z]);                                           // resolve: the can-never-land proof is still being read
         rpc.callOn = realOn;
-        var nz = JSON.parse(JSON.stringify(swaps[h(Z)])); nz.created = ++tick; swaps[h(Z)] = nz;   // meanwhile another pass wrote its own row
+        var nz = JSON.parse(JSON.stringify(swaps[h(Z)])); nz.created = ++tick; nz.resId = 'another-pass-' + tick; swaps[h(Z)] = nz;   // meanwhile another pass wrote its own row
         heldProof[0]();
         T.eq('N5: the proof completes but the row is not the one judged → kept, nothing sent', [!!swaps[h(Z)], node.sent[h(Z)] || 0], [true, 0]);
 
