@@ -227,7 +227,9 @@
             stub(DB, 'upsertSwap', function (s, cb) { cb(null); });
             stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, false); });
             stub(DB, 'logEvent', function (h, ev, tok, a, note, cb) { order.push('event:' + ev); cb && cb(null); });
-            stub(EO, 'make', function () { return { newContract: function () { ncCalls++; order.push('lock'); arguments[8](null, '0x' + 'f0'.repeat(32)); } }; });
+            stub(DB, 'allSwaps', function (cb) { cb(null, []); });
+            stub(DB, 'setSwapStatus', function (h, st, cb) { order.push('status:' + st); cb && cb(null); });
+            stub(EO, 'make', function () { return { blockNumber: function (cb) { cb(null, 100n); }, balanceOfAt: function (t, b, cb) { cb(null, 10n ** 30n); }, getContractAt: function (c, b, cb) { cb(null, null); }, newContract: function () { ncCalls++; order.push('lock'); arguments[8](null, '0x' + 'f0'.repeat(32)); } }; });
             globalThis.MDS = { log: function () {}, cmd: function (c, cb) {
                 var verb = c.split(' ')[0];
                 if (verb === 'send') { order.push('notice'); return cb(noticeReply); }
@@ -464,6 +466,26 @@
             function (e, h) { r2b = { e: e, h: h }; }, function () { return late2 ? 'past the notice deadline' : null; });
         late2 = true; heldNonce(null, 0n);
         T.eq('R2: queued behind another send past its deadline → nothing signed or broadcast, a definite not-sent', [!!r2a && r2a.e, raws, !!(r2b && r2b.e && r2b.e.notSent && r2b.e.expired)], [null, 1, true]);
+        AX.ethtx.resetAll();
+        // R2 (re-review): …and between ENDPOINT attempts: the first endpoint takes until minute 31 and fails, the
+        // fallback list must not be tried. A refusal = nothing went out (definite); a lost answer = unknown, still no retry.
+        [['{"jsonrpc":"2.0","id":1,"error":{"message":"rate limit"}}', 'refused'], ['<html>502</html>', 'lost']].forEach(function (cs) {
+            AX.ethtx.resetAll();
+            var hits = [], late3 = false, r2c = null, rr = new AX.ethrpc.Rpc('https://first.example/');
+            stub(AX.mds, 'netPost', function (url, data, cb) {
+                if (JSON.parse(data).method === 'eth_sendRawTransaction') { hits.push(url); late3 = true; }   // minute 9 → 31
+                cb({ status: true, response: cs[0] });
+            });
+            var frpc3 = { getTransactionCount: function (a, cb) { cb(null, 0n); }, gasPrice: function (cb) { cb(null, 1000000000n); },
+                baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, sendRawTransaction: function (raw, cb, au) { rr.sendRawTransaction(raw, cb, au); } };
+            EO.make(frpc3, '0x' + '11'.repeat(32), '0x' + '9a'.repeat(20)).newContract('0x' + '11'.repeat(32), '0xdead', '0x' + '33'.repeat(32),
+                1800000000n, EO.NET.usdt, 5000000n, 1n, false, function (e, h) { r2c = { e: e, h: h }; }, function () { return late3 ? 'past the notice deadline' : null; });
+            T.eq('R2: deadline passes during the first endpoint attempt (' + cs[1] + ') → no other endpoint is tried; '
+                + (cs[1] === 'refused' ? 'a definite expired not-sent' : 'an unknown outcome'),
+                [hits.length, !!(r2c && r2c.e), !!(r2c && r2c.e && r2c.e.notSent), !!(r2c && r2c.e && r2c.e.expired)],
+                [1, true, cs[1] === 'refused', cs[1] === 'refused']);
+            restore();
+        });
         AX.ethtx.resetAll();
 
         // R3: the level check applies the maker's minimum trade size exactly as the responder does

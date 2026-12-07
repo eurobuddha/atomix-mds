@@ -40,6 +40,27 @@ for (const f of FILES) {
 const nodeCrypto = require('crypto');
 vm.runInContext('AX.sodium.setPRNG(__fill)', Object.assign(ctx, { __fill: (x, n) => { const b = nodeCrypto.randomBytes(n); for (let i = 0; i < n; i++) x[i] = b[i]; } }));
 
+// Test seam (0.1.91): the mocks keep swap rows behind stubbed getSwap/upsertSwap. insertSwapIfAbsent is ONE atomic SQL
+// insert in production; while a test has stubbed upsertSwap it is emulated on those stubs with the same contract
+// (nothing written over an existing row; mine = this attempt's row is the one stored). Unstubbed, the real SQL runs.
+const SEAM = `(function (DB) {
+    var realUpsert = DB.upsertSwap, realGet = DB.getSwap, realInsert = DB.insertSwapIfAbsent, realDel = DB.deleteSwap, realDelIf = DB.deleteSwapIf;
+    DB.deleteSwapIf = function (h, created, cb) {
+        if (DB.deleteSwap === realDel) return realDelIf(h, created, cb);
+        if (DB.getSwap === realGet) return DB.deleteSwap(h, cb);
+        DB.getSwap(h, function (e, r) { if (e || !r || Number(r.created) !== Number(created)) return cb && cb(e || null); DB.deleteSwap(h, cb); });
+    };
+    DB.insertSwapIfAbsent = function (s, cond, cb) {
+        if (DB.upsertSwap === realUpsert) return realInsert(s, cond, cb);
+        if (DB.getSwap === realGet) return DB.upsertSwap(s, function (e) { cb(e || null, !e); });   // a mock with no row store
+        DB.getSwap(s.hash, function (e, r) {
+            if (e || r) return cb(e || null, false);
+            DB.upsertSwap(s, function (e2) { cb(e2 || null, !e2); });
+        });
+    };
+})(AX.swapdb)`;
+vm.runInContext(SEAM, ctx);
+
 // Tiny assert kit exposed into the sandbox for the test files.
 let pass = 0, fail = 0;
 const fails = [];
@@ -53,20 +74,43 @@ sandbox.VECTORS = JSON.parse(read('test/interop_vectors.json'));
 sandbox.SOURCE = (p) => read(p);
 // A SECOND, fully separate engine (its own module state, same files), for tests where two contexts share one kv: the
 // MiniDapp page and its background service. now() is its clock (Date.now and new Date()).
-sandbox.FRESH_ENGINE = function (now) {
+sandbox.FRESH_ENGINE = function (now, globals) {
     class ClockDate extends Date { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } }
-    const sb = Object.assign({}, sandbox, { Date: ClockDate });
+    const sb = Object.assign({}, sandbox, { Date: ClockDate }, globals || {});
     delete sb.AX; delete sb.T; delete sb.VECTORS; delete sb.FRESH_ENGINE;
     sb.globalThis = sb;
     const c = vm.createContext(sb);
     for (const f of FILES) vm.runInContext(read(f), c, { filename: f });
+    vm.runInContext(SEAM, c);
     return sb.AX;
+};
+
+// A REAL SQL database for tests where the page and the service share one (0.1.91, re-review R4/N1/N3): an in-memory
+// SQLite behind an MDS.sql-shaped function, the statements translated as the desktop host's sqlshim does (H2 MERGE …
+// KEY → INSERT OR REPLACE, auto_increment). Rows come back with upper-case column names, as MDS (H2) returns them.
+sandbox.SQL_DB = function () {
+    const warn = process.emitWarning;
+    process.emitWarning = (w, ...a) => (/SQLite/.test(String(w)) ? undefined : warn.call(process, w, ...a));
+    const { DatabaseSync } = require('node:sqlite');
+    process.emitWarning = warn;
+    const db = new DatabaseSync(':memory:');
+    return function sql(q, cb) {
+        let t = String(q).replace(/`?\bid`?\s+bigint\s+auto_increment\s+PRIMARY KEY/gi, '`id` INTEGER PRIMARY KEY AUTOINCREMENT');
+        if (/^\s*MERGE\s+INTO/i.test(t)) t = t.replace(/^\s*MERGE\s+INTO/i, 'INSERT OR REPLACE INTO').replace(/\s+KEY\s*\([^)]*\)\s*/i, ' ');
+        let r;
+        try {
+            if (/^\s*SELECT/i.test(t)) r = { status: true, rows: db.prepare(t).all().map((o) => { const u = {}; for (const k of Object.keys(o)) u[k.toUpperCase()] = o[k] == null ? o[k] : String(o[k]); return u; }) };
+            else { db.exec(t); r = { status: true }; }
+        } catch (e) { r = { status: false, error: e.message }; }
+        cb(JSON.parse(JSON.stringify(r)));
+    };
 };
 
 // Run every *.test.js file inside the SAME context (so they see AX + T + VECTORS).
 const testDir = path.join(ROOT, 'test');
 for (const f of fs.readdirSync(testDir).filter((x) => x.endsWith('.test.js')).sort()) {
     console.log('\n### ' + f);
+    vm.runInContext('AX.mds._resetLocks()', ctx);   // a boot test wires the DB locks to its own mock MDS; never carry that over
     try { vm.runInContext(read('test/' + f), ctx, { filename: 'test/' + f }); }
     catch (e) { fail++; fails.push('test file threw: ' + f + ' — ' + e); console.error(e); }
 }

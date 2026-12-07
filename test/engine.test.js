@@ -49,10 +49,12 @@
         stub(DB, 'insertSecret', function (h, s, cb) { blog.push('secret'); cb(null, true); });
         stub(DB, 'insertMyHtlc', function (h, a, t, cb) { blog.push('myhtlc:' + a + ':' + t); cb(null); });
         stub(DB, 'upsertSwap', function (sw, cb) { blog.push('upsert'); blog._swap = sw; cb(null); });
+        stub(DB, 'allSwaps', function (cb) { cb(null, []); });
         stub(DB, 'logEvent', function (h, e, t, a, x, cb) { blog.push('event'); cb(null); });
         stub(H, 'generateSecret', function (cb) { cb(null, { secret: '0xSEC', hash: HASH }); });
         stub(EO, 'make', function () {
             return {
+                blockNumber: function (cb) { cb(null, 100n); }, balanceOfAt: function (t, b, cb) { cb(null, 10n ** 30n); }, getContractAt: function (c, b, cb) { cb(null, null); },    // 0.1.91: the USDT reserve step reads these
                 allowance: function (t, cb) { cb(null, E.MAX_UINT); },   // already approved → one-shot lock
                 newContract: function (mpk, recv, hash, tl, tok, sell, req, otc, cb) {
                     ncArgs = { mpk: mpk, recv: recv, hash: hash, tl: tl, tok: tok, sell: sell, req: req };

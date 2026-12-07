@@ -93,6 +93,7 @@
         freshNode(); evs = []; swaps = {}; notes = []; meta = {};
         TR.loadKey('minima'); AX.peg._reset(); AX.identitywatch._reset(); ETX.resetAll(); ETX.useLock(null, null);
         R._reset(); R._setNow(function () { return t; }); ETX._setNow(function () { return t; });
+        EO._setNow(function () { return ++tick; });   // 0.1.91: the reserve step stamps the row's `created` on the events' clock, as swapdb's now() does
         R.configure({ rpc: rpc, ethPriv: PRIV, ethAddr: ME, myMinimaPk: MYPK, myMinimaAddr: 'MxADDR', getOrder: function () { return order; },
             notify: function (a, b) { notes.push(a + ': ' + b); }, onSwapsChanged: noop });
     }
@@ -286,6 +287,6 @@
         T.eq('invariant: no LOCKED row anywhere without CPTXN_SENT or a reason', silentLocked(), []);
     } finally {
         for (var i = undo.length - 1; i >= 0; i--) undo[i][0][undo[i][1]] = undo[i][2];
-        R._reset(); R._setNow(Date.now); ETX._setNow(Date.now); ETX.resetAll(); R.configure(null); TR.loadKey(keyWas);
+        R._reset(); R._setNow(Date.now); ETX._setNow(Date.now); EO._setNow(Date.now); ETX.resetAll(); R.configure(null); TR.loadKey(keyWas);
     }
 })();

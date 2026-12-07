@@ -62,6 +62,7 @@
         stub(DB, 'insertSecret', function (h, s, cb) { touched.push('secret'); cb(null, true); });
         stub(DB, 'insertMyHtlc', function (h, a, t, cb) { touched.push('myhtlc'); cb(null); });
         stub(DB, 'upsertSwap', function (sw, cb) { touched.push('upsert'); cb(null); });
+        stub(DB, 'allSwaps', function (cb) { cb(null, []); });
         stub(DB, 'logEvent', function (h, e, t, a, x, cb) { touched.push('event'); cb(null); });
         stub(H, 'generateSecret', function (cb) { touched.push('secretgen'); cb(null, { secret: '0xSEC', hash: HASH }); });
         stub(H, 'currentBlock', function (cb) { cb(null, 1000); });
@@ -69,6 +70,7 @@
         stub(AX.take, 'send', function (me, cid, pub, h, cb) { touched.push('takesend'); cb(null); });
         stub(EO, 'make', function () {
             return {
+                blockNumber: function (cb) { cb(null, 100n); }, balanceOfAt: function (t, b, cb) { cb(null, 10n ** 30n); }, getContractAt: function (c, b, cb) { cb(null, null); }, 
                 allowance: function (t, cb) { touched.push('allowance'); cb(null, E.MAX_UINT); },
                 approve: function (t, a, cb) { touched.push('approve'); cb(null, '0xAPP'); },
                 newContract: function (a, b, c, d, e, f, g2, h, cb) { touched.push('newContract'); cb(null, '0xETHTX'); },
