@@ -227,7 +227,7 @@
             stub(DB, 'upsertSwap', function (s, cb) { cb(null); });
             stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, false); });
             stub(DB, 'logEvent', function (h, ev, tok, a, note, cb) { order.push('event:' + ev); cb && cb(null); });
-            stub(EO, 'make', function () { return { newContract: function () { ncCalls++; order.push('lock'); arguments[arguments.length - 1](null, '0x' + 'f0'.repeat(32)); } }; });
+            stub(EO, 'make', function () { return { newContract: function () { ncCalls++; order.push('lock'); arguments[8](null, '0x' + 'f0'.repeat(32)); } }; });
             globalThis.MDS = { log: function () {}, cmd: function (c, cb) {
                 var verb = c.split(' ')[0];
                 if (verb === 'send') { order.push('notice'); return cb(noticeReply); }
@@ -245,7 +245,7 @@
         restore(); buyWire(); noticeReply = { status: false, pending: true, pendinguid: '0x01', error: 'This command needs to be confirmed and is now pending..' };
         rb = startBuyLeg(hooksB);
         T.ok('notice pending:true (a vault-locked node queued it): UNKNOWN → nothing recorded, no USDT locked', ncCalls === 0 && order.indexOf('record') < 0 && rb.e.nothingLocked
-            && /^Not started, nothing was locked\. The maker notice got no clear answer from your node \(take send: the node queued the send for approval \(pending\)/.test(rb.e.message));
+            && /^Not started, nothing was locked\. The maker notice got no clear answer from your node \(take send: the node queued it for approval \(pending\)/.test(rb.e.message));
         restore(); buyWire(); noticeReply = { command: 'send', status: false, message: 'Insufficient funds.. you only have 0 require:0.000000001' };
         rb = startBuyLeg(hooksB);
         T.ok('notice refused by the node: the maker could not be told → no USDT locked', ncCalls === 0 && rb.e.nothingLocked && /The maker could not be told about this swap \(take send: cmd failed/.test(rb.e.message));
@@ -259,7 +259,7 @@
         restore();
         // the lock goes out within 10 minutes of the notice, or not at all (the agreed rule; the maker waits 30)
         var slow = rpcUnread(); slow.latestBlockTimestamp = function (cb) { clock += E.NOTICE_TO_LOCK_MAX_MS + 1; cb(null, Math.floor(clock / 1000)); };
-        buyWire(slow); noticeReply = { status: true };
+        buyWire(slow); noticeReply = { status: true, response: { txpowid: TX } };
         rb = startBuyLeg(hooksB);
         T.ok('notice older than 10 minutes at lock time: no lock, said with the full hashlock', ncCalls === 0 && rb.e.nothingLocked
             && rb.e.message.indexOf('more than 10 minutes ago, so no USDT was locked. Hashlock: 0x' + '5b'.repeat(32)) > 0 && order.indexOf('record') < 0);
@@ -371,8 +371,12 @@
         stub(DB, 'deleteSwap', function (h, cb) { delete rows5[h]; cb && cb(null); });
         stub(DB, 'logEvent', function (h, ev, tok, amt, note, cb) { if (ev === DB.EV_DECLINED) declines.push(note); cb && cb(null); });
         stub(EO, 'ensureAllowance', function (ops, tok, need, cb) { cb(null, true); });
+        stub(DB, 'allSwaps', function (cb) { cb(null, Object.keys(rows5).map(function (k) { return rows5[k]; })); });
         stub(EO, 'make', function () { return {
-            balanceOf: function (t, cb) { cb(null, bal); },
+            blockNumber: function (cb) { cb(null, 100n); },
+            balanceOfAt: function (t, tag, cb) { cb(null, bal); },
+            getContractAt: function (cid, tag, cb) { cb(null, visible[cid] ? { owner: '0xMAKER' } : null); },
+            balanceOf: function (t, cb) { cb(null, bal); },   // the 0.1.89 reads, so the R-section below also runs on 2db8f818
             getContract: function (cid, cb) { cb(null, visible[cid] ? { owner: '0xMAKER' } : null); },
             newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) { nc5++; cb(null, '0x' + 'f0'.repeat(32)); } }; });
         var o5 = O.make(); o5.pairs.USDT = O.pair(true, 0, 0, 0); o5.pairs.USDT.bids = [O.level(0.99, 1000)];
@@ -387,7 +391,7 @@
         T.eq('maker USDT: balance 49.5 covers the first 49.5 lock exactly; the second is NOT sent (the first is in flight, not mined)',
             [nc5, !!rows5[HA], !!rows5[HB5]], [1, true, false]);
         T.ok('maker USDT: the shortfall is recorded with exact figures, and retried', declines.some(function (d) {
-            return d === 'Not answered yet: this maker\'s USDT is short: 49.5 USDT minus 49.5 in locks not mined yet, and this lock needs 49.5 USDT — tried again on the next block'; }));
+            return d === 'Not answered yet: this maker\'s USDT is short at block 100: 49.5 USDT minus 49.5 committed to locks not in that block, and this lock needs 49.5 USDT — tried again on the next block'; }));
         visible[EO.contractId(HA)] = true; bal = 49500000n;   // the first is mined: the balance already shows it, but here it was topped up
         R.onSellTake(take(HB5, '49.5', '50'), 101, function () {});
         T.eq('maker USDT: once the first lock is mined (out of the in-flight sum) and the balance covers it, the second locks', [nc5, !!rows5[HB5]], [2, true]);
@@ -417,6 +421,164 @@
         ST.confirmPendingMinima(function () {});
         T.eq('settle: the next pass confirms the rest', sw6.filter(function (s) { return s.status === DB.ST_COMPLETE; }).length, 10);
         restore();
+
+        // ======================= 8. review of 0.1.89 (REVIEW-SWEEP-JS.md R1–R9): each fails on 2db8f818 =======================
+        // R1: a part refused at the first look stays refused, even when coins arrive while the split is awaited (SELL)
+        var L3 = [{ maker: maker, minima: '10', usdt: '9.9' }, { maker: maker, minima: '20', usdt: '19.8' }, { maker: maker, minima: '30', usdt: '29.7' }];
+        wire(function () { return splits.length ? [coin('0xS0', '10'), coin('0xS1', '20'), coin('0xCH', '5'), coin('0xNEW30', '30')] : [coin('0xA35', '35')]; });
+        depthReply = function () { return 0; };
+        E.sweepSell(L3, function () { return {}; }, function (t) { said.push(t); });
+        var r1pre = /part 3\/3 \(30 MxUSD\): NOT sent — your wallet cannot fund it/.test(last());
+        splits[0].cb(null, TX);
+        while (started.length === 0 && tick()) { }
+        T.eq('R1: sell 10/20/30 from 35 — part 3 refused at once; 30 more arrives during the split; only parts 1-2 lock, part 3 stays NOT sent',
+            [r1pre, started.map(function (s) { return s.pin.ids[0]; }), /part 3\/3 \(30 MxUSD\): NOT sent — your wallet cannot fund it/.test(last())], [true, ['0xS0', '0xS1'], true]);
+        restore();
+        // R1, BUY: the same path (notice coins)
+        stub(EO, 'ensureAllowance', function (o, t, n, cb) { cb(null, true); });
+        wire(function (tok) { return tok !== '0x00' ? [] : splits.length ? [coin('0xN0', E.NOTICE_COIN, '0x00'), coin('0xN1', E.NOTICE_COIN, '0x00'), coin('0xNC', '0.000005', '0x00'), coin('0xNEW', '0.5', '0x00')] : [coin('0xT25', '0.000025', '0x00')]; });
+        depthReply = function () { return 0; };
+        E.sweepBuy(B3, function () { return {}; }, function (t) { said.push(t); });
+        splits[0].cb(null, TX);
+        while (started.length === 0 && tick()) { }
+        T.eq('R1: buy x3 from one 0.000025 coin — part 3 refused at once; MINIMA arrives during the split; only parts 1-2 start',
+            [started.map(function (s) { return s.usdt; }), /part 3\/3 \(30\.3 USDT\): not started: /.test(last())], [['10.1', '20.2'], true]);
+        restore();
+
+        // R2: the 10-minute notice-to-lock deadline binds the broadcast, not just the moment before the rows are written
+        buyWire(); noticeReply = { status: true, response: { txpowid: TX } };
+        stub(DB, 'insertSecret', function (h, s, cb) { order.push('record'); clock += 31 * 60000; cb(null); });   // a slow secret write
+        rb = startBuyLeg(hooksB);
+        T.ok('R2: the secret write took 31 minutes after the notice → no newContract, nothing locked, said with the full hashlock',
+            ncCalls === 0 && rb && rb.e && rb.e.nothingLocked && rb.e.message.indexOf('Hashlock: 0x' + '5b'.repeat(32)) > 0);
+        restore();
+        // R2: …and inside the Ethereum queue: a lock that waited behind another send past its deadline is never signed or sent
+        AX.ethtx.resetAll();
+        var heldNonce = null, raws = 0, late2 = false, r2a = null, r2b = null;
+        var frpc = { getTransactionCount: function (a, cb) { if (!heldNonce) { heldNonce = cb; return; } cb(null, 1n); },
+            gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
+            sendRawTransaction: function (raw, cb) { raws++; cb(null, '0x' + ('a' + raws).repeat(32)); } };
+        var o2 = EO.make(frpc, '0x' + '11'.repeat(32), '0x' + '9a'.repeat(20));
+        o2.approve(EO.NET.usdt, 1n, function (e, h) { r2a = { e: e, h: h }; });
+        o2.newContract('0x' + '11'.repeat(32), '0xdead', '0x' + '22'.repeat(32), 1800000000n, EO.NET.usdt, 5000000n, 1n, false,
+            function (e, h) { r2b = { e: e, h: h }; }, function () { return late2 ? 'past the notice deadline' : null; });
+        late2 = true; heldNonce(null, 0n);
+        T.eq('R2: queued behind another send past its deadline → nothing signed or broadcast, a definite not-sent', [!!r2a && r2a.e, raws, !!(r2b && r2b.e && r2b.e.notSent && r2b.e.expired)], [null, 1, true]);
+        AX.ethtx.resetAll();
+
+        // R3: the level check applies the maker's minimum trade size exactly as the responder does
+        var o3 = O.make(); o3.usdtAvail = 1000; o3.minimaAvail = 1000;
+        o3.pairs.USDT = O.pair(true, 0, 0, 50); o3.pairs.USDT.bids = [O.level(0.99, 100)]; o3.pairs.USDT.asks = [O.level(1.01, 100)];
+        var c3 = { tokenid: TR.active().tokenId, tokenamount: '10', amount: '10', state: { '1': '9.9', '2': '[ETH:' + EO.NET.usdt + ']', '3': '1000', '4': '0x0B0B', '5': '0x' + '3a'.repeat(32), '6': '0xTAKERETH', '7': 'FALSE' } };
+        T.eq('R3: min 50, 100 bid at 0.99, a 10-MxUSD part for 9.9 USDT: the responder rejects it, and so does the level check (sell and buy)',
+            [R.acceptTakerSellMinima(o3, c3), B.levelCovers(o3, true, '10', '9.9'), B.levelCovers(o3, false, '10', '10.1'), B.levelCovers(o3, true, '50', '49.5')],
+            [false, 'the maker takes at least 50 MxUSD in one swap (this part: 10 MxUSD)', 'the maker takes at least 50 MxUSD in one swap (this part: 10 MxUSD)', null]);
+        o3.pairs.USDT.min = 0;
+        var r3before = B.levelCovers(o3, true, '10', '9.9');
+        o3.pairs.USDT.min = 50;   // raised while the split was being prepared: the check just before the lock reads it
+        T.eq('R3: a minimum raised during split preparation refuses the part at lock time', [r3before, !!B.levelCovers(o3, true, '10', '9.9')], [null, true]);
+        T.ok('R3: judged on the quantized amount the lock carries (grain6: 49.9999999 → 49.999999 < 50)', !!B.levelCovers(o3, false, '49.9999999', '50.5'));
+
+        // R4–R6: the maker's USDT check-and-reserve. The mock answers BOTH the old reads (balanceOf / getContract at latest)
+        // and the new snapshot reads (blockNumber / balanceOfAt / getContractAt), so 2db8f818 runs these unchanged.
+        var rows8 = {}, nc8 = 0, dec8 = [], defer8 = null, q8 = [], bal8 = 100000000n, minedAt8 = {}, tip8 = 100;
+        function wire8() {
+            R._reset(); rows8 = {}; nc8 = 0; dec8 = []; defer8 = null; q8 = []; bal8 = 100000000n; minedAt8 = {}; tip8 = 100;
+            function later(fn) { if (defer8) q8.push(fn); else fn(); }
+            stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, false); });
+            stub(DB, 'getEvents', function (h, cb) { cb(null, []); });
+            stub(DB, 'getSwap', function (h, cb) { later(function () { cb(null, rows8[h] || null); }); });   // async, as the real database
+            stub(DB, 'allSwaps', function (cb) { cb(null, Object.keys(rows8).map(function (k) { return rows8[k]; })); });
+            stub(DB, 'upsertSwap', function (sw, cb) { rows8[sw.hash] = sw; cb && cb(null); });
+            stub(DB, 'deleteSwap', function (h, cb) { delete rows8[h]; cb && cb(null); });
+            stub(DB, 'logEvent', function (h, ev, tok, amt, note, cb) { if (ev === DB.EV_DECLINED) dec8.push(note); cb && cb(null); });
+            stub(EO, 'ensureAllowance', function (ops, tok, need, cb) { cb(null, true); });
+            function balAt(b) { var spent = 0n; for (var k in minedAt8) if (minedAt8[k].at <= b) spent += minedAt8[k].raw; return bal8 - spent; }
+            stub(EO, 'make', function () { return {
+                blockNumber: function (cb) { cb(null, BigInt(tip8)); },
+                balanceOf: function (t, cb) { var b = tip8; later(function () { cb(null, balAt(defer8 === 'stale' ? b - 1 : b)); }); },
+                balanceOfAt: function (t, tag, cb) { var b = Number(BigInt(tag)); later(function () { cb(null, balAt(b)); }); },
+                getContract: function (cid, cb) { cb(null, minedAt8[cid] && minedAt8[cid].at <= tip8 ? { owner: '0xMAKERETH' } : null); },
+                getContractAt: function (cid, tag, cb) { cb(null, minedAt8[cid] && minedAt8[cid].at <= Number(BigInt(tag)) ? { owner: '0xMAKERETH' } : null); },
+                newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) { nc8++; cb(null, '0x' + 'f0'.repeat(32)); } }; });
+            var o8 = O.make(); o8.pairs.USDT = O.pair(true, 0, 0, 0); o8.pairs.USDT.bids = [O.level(1, 1000)];
+            R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, Math.floor(clock / 1000)); } }, ethPriv: '0x' + '11'.repeat(32),
+                ethAddr: '0xMAKERETH', myMinimaPk: '0x0B0B', myMinimaAddr: 'MxADDR', getOrder: function () { return o8; }, notify: function () {} });
+        }
+        function take8(h, usdtAmt) { return { tokenid: TR.active().tokenId, tokenamount: usdtAmt, amount: usdtAmt, created: '90',
+            state: { '1': usdtAmt, '2': '[ETH:' + EO.NET.usdt + ']', '3': '1000', '4': '0x0B0B', '5': h, '6': '0xTAKERETH', '7': 'FALSE' } }; }
+        var H8A = '0x' + '8a'.repeat(32), H8B = '0x' + '8b'.repeat(32);
+        clock = 1e12; R._setNow(function () { return clock; });
+        // R4: two different hashes, 60 + 60 against 100, their balance reads overlapping
+        wire8(); defer8 = true;
+        R.onSellTake(take8(H8A, '60'), 100, function () {});
+        R.onSellTake(take8(H8B, '60'), 100, function () {});
+        while (q8.length) q8.shift()();
+        T.eq('R4: two 60-USDT counter-legs against 100 USDT with overlapping reads → exactly one is sent, the other waits (short)',
+            [nc8, Object.keys(rows8).length, dec8.some(function (d) { return /short/.test(d); })], [1, 1, true]);
+        restore();
+        // R5: the balance sampled BEFORE an earlier 60 lock mined, its contract read AFTER → still counted (one snapshot)
+        wire8();
+        R.onSellTake(take8(H8A, '60'), 100, function () {});                           // sent at block 100, not mined
+        minedAt8[EO.contractId(H8A)] = { at: 101, raw: 60000000n }; tip8 = 101;         // mines in 101
+        defer8 = 'stale'; tip8 = 100;                                                   // the balance read lands on block 100
+        var gc8 = null;
+        stub(EO, 'make', (function (mk) { return function () { var o = mk(); var g0 = o.getContract; o.getContract = function (cid, cb) { tip8 = 101; g0(cid, cb); }; return o; }; })(EO.make));
+        R.onSellTake(take8(H8B, '60'), 100, function () {});
+        while (q8.length) q8.shift()();
+        T.eq('R5: balance at block 100 (before the first lock mined) + its contract seen at 101 → the second 60 is NOT sent (40 left)', [nc8, !rows8[H8B]], [1, true]);
+        restore();
+        // R6: a pending 60 lock never mines; 16 minutes later, and after a restart, it is still reserved
+        wire8();
+        R.onSellTake(take8(H8A, '60'), 100, function () {});
+        clock += 16 * 60000;
+        R.onSellTake(take8(H8B, '60'), 101, function () {});
+        var r6a = nc8;
+        R._reset();                                                                     // a restart: memory gone, rows kept
+        R.onSellTake(take8(H8B, '60'), 102, function () {});
+        T.eq('R6: a pending 60-USDT lock is still reserved after 16 minutes and after a restart (no second 60 sent against 100)', [r6a, nc8], [1, 1]);
+        minedAt8[EO.contractId(H8A)] = { at: 103, raw: 60000000n }; bal8 = 160000000n; tip8 = 103; clock += 120000;
+        R.onSellTake(take8(H8B, '60'), 103, function () {});
+        T.eq('R6: released on chain evidence only — its contract in the snapshot block (and the balance covers) → the second locks', nc8, 2);
+        restore();
+        R._setNow(Date.now);
+
+        // R7: a success-shaped reply without a valid full txpow id is NOT acceptance (notice, pinned notice, sweep lock post)
+        buyWire(); noticeReply = { status: true, response: {} };
+        rb = startBuyLeg(hooksB);
+        T.ok('R7: notice answered {status:true, response:{}} → unknown, no USDT locked', ncCalls === 0 && rb && rb.e && rb.e.nothingLocked && !rb.e.notSent && /no clear answer/.test(rb.e.message));
+        restore();
+        var r7 = [];
+        [{ status: true, response: {} }, { status: true, response: { txpowid: '0x1234' } }, { status: true, response: { txpowid: TX } }].forEach(function (reply) {
+            globalThis.MDS = { log: function () {}, cmd: function (c, cb) {
+                var verb = c.split(' ')[0];
+                if (verb === 'txncheck') return cb({ status: true, response: { valid: { mmrproofs: true, scripts: true, basic: true }, validamounts: true, allsignaturesvalid: true, validtransaction: true, inputs: 1, scripts: 1 } });
+                if (verb === 'txnpost' || verb === 'send') return cb(reply);
+                if (verb === 'scripts') return cb({ status: true, response: { miniaddress: /address:(\S+)/.exec(c)[1] } });
+                cb({ status: true, response: {} });
+            } };
+            var out = [];
+            AX.take.send(me, maker.cid, me.publicId(), '0x' + '71'.repeat(32), function (e, id) { out.push(e ? 'unknown' : id); });
+            AX.take.send(me, maker.cid, me.publicId(), '0x' + '72'.repeat(32), function (e, id) { out.push(e ? (e.notSent ? 'notsent' : 'unknown') : id); }, { ids: ['0xD07'], sum: '0.00001', change: CHG });
+            H.lockFromCoins({ coinids: ['0xC07'], totalSelected: '10', amount: '10', requestAmount: '9.9', reqToken: EO.NET.usdt, receiverPubkey: maker.mpk,
+                ownerEthKey: ME_ETH, hashlock: '0x' + '73'.repeat(32), timelockBlock: 100, otc: 'FALSE', myPubkey: '0x0B0B', tokenId: MX, nodeChange: CHG, pendingIsUnknown: true },
+                function (e, id) { out.push(e ? (/^POSTED:/.test(e.message) ? 'unknown' : 'other') : id); });
+            r7.push(out);
+        });
+        globalThis.MDS = savedMDS;
+        T.eq('R7: empty / malformed txpow id → unknown on all three paths; a valid full id → accepted with that id', r7, [['unknown', 'unknown', 'unknown'], ['unknown', 'unknown', 'unknown'], [TX, TX, TX]]);
+
+        // R8: a sweep part never runs the page's single-swap status callback (it would overwrite the sweep's line)
+        stub(EO, 'ensureAllowance', function (o, t, n, cb) { cb(null, true); });
+        wire(function (tok) { return tok === '0x00' ? [coin('0xM1', '1', '0x00'), coin('0xM2', '2', '0x00')] : [coin('0xP0', '10'), coin('0xP1', '20')]; });
+        var notes8 = 0, single = function () { return { onNote: function () { notes8++; } }; };
+        E.sweepBuy(B3.slice(0, 2), single, function (t) { said.push(t); });
+        E.sweepSell(L3.slice(0, 2), single, function (t) { said.push(t); });
+        T.eq('R8: buy and sell sweep parts carry no single-swap onNote', started.map(function (s) { return s.hooks.onNote == null; }), [true, true, true, true]);
+        restore();
+
+        // R9: the take channel's header names the Minima dollar token MxUSD
+        T.ok('R9: lib/take.js never says mxUSDT', typeof SOURCE === 'function' && !/mxUSDT/.test(SOURCE('lib/take.js')));
 
         // ======================= 7. N parallel sweep writes on one key: never two signatures in flight =======================
         var pending7 = [], inSign = 0, maxSign = 0, signed = 0, gated = 0, seed7 = 7;

@@ -53,6 +53,31 @@
         T.eq('legacy tx signed bytes', E.signLegacyTx(tx, VECTORS.eth.privKey, tx.chainId).toLowerCase(), tx.signedHex.toLowerCase());
     })();
 
+    T.log('— r and s are canonical RLP integers (live 7 Dec 2026: Hardhat refused a lock with "leading zero") —');
+    (function () {
+        // the 9 items of a signed legacy tx; RLP strings only (a legacy tx has no nested list)
+        function items(hex) {
+            var b = H.from(hex), p = 0, out = [];
+            function len(off) { var n = 0; for (var k = 0; k < off; k++) n = n * 256 + b[p++]; return n; }
+            var h = b[p++];
+            if (h > 0xf7) len(h - 0xf7);
+            while (p < b.length) {
+                h = b[p++];
+                if (h < 0x80) out.push([h]);
+                else if (h <= 0xb7) { out.push(Array.prototype.slice.call(b, p, p + h - 0x80)); p += h - 0x80; }
+                else { var n = len(h - 0xb7); out.push(Array.prototype.slice.call(b, p, p + n)); p += n; }
+            }
+            return out;
+        }
+        var tx = VECTORS.eth.tx, short = 0, bad = [];
+        for (var n = 0; n < 600; n++) {
+            var it = items(E.signLegacyTx({ nonce: n, gasPriceWei: tx.gasPriceWei, gasLimit: tx.gasLimit, to: tx.to, value: tx.value, data: tx.data }, VECTORS.eth.privKey, tx.chainId));
+            [it[7], it[8]].forEach(function (x) { if (x.length < 32) short++; if (x[0] === 0) bad.push(n); });
+        }
+        T.ok('some r/s in 600 signatures are under 32 bytes (the case is exercised): ' + short, short > 0);
+        T.eq('no r or s starts with a zero byte', bad.join(','), '');
+    })();
+
     T.log('— trading sentinels/tokens (interop anchors) —');
     (function () {
         T.eq('MINIMA orderbook', TR.MINIMA.orderBookAddr, '0x4D494E494D4153574150');

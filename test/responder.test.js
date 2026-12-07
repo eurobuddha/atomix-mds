@@ -254,12 +254,13 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         stub(globalThis, 'MDS', { log: function (x) { logs.push(x); } });
         stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, false); });
         stub(DB, 'getEvents', function (h, cb) { cb(null, []); });   // 0.1.84: sell declines dedup per kind (getEvents)
+        stub(DB, 'allSwaps', function (cb) { cb(null, Object.keys(rows).map(function (k) { return rows[k]; })); });
         stub(DB, 'getSwap', function (h, cb) { cb(null, rows[h] || null); });
         stub(DB, 'upsertSwap', function (sw, cb) { rows[sw.hash] = sw; cb && cb(null); });
         stub(DB, 'deleteSwap', function (h, cb) { delete rows[h]; cb && cb(null); });
         stub(DB, 'logEvent', function (h, ev, a, b, c, cb) { cb && cb(null); });
         stub(EO, 'ensureAllowance', function (ops, tok, need, cb) { cb(null, true); });
-        stub(EO, 'make', function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) {
+        stub(EO, 'make', function () { return { blockNumber: function (cb) { cb(null, 100n); }, balanceOfAt: function (t, b, cb) { cb(null, 10n ** 30n); }, getContractAt: function (c, b, cb) { cb(null, null); }, newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) {
             nc++; var e = new Error('ETH_FEE_REFUSED: test quote'); e.feeRefused = true; cb(e); } }; });
         R._reset();
         R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, Math.floor(Date.now() / 1000)); } }, ethPriv: '0x' + '11'.repeat(32),

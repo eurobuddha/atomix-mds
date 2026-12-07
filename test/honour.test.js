@@ -33,12 +33,13 @@
     stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, evsOf(h, ev).length > 0); });
     stub(DB, 'getEvents', function (h, cb) { cb(null, evsOf(h).slice().reverse()); });
     stub(DB, 'logEvent', function (h, ev, t, a, note, cb) { evs.push({ hash: DB.norm(h), event: ev, token: t, note: note, date: ++tick }); cb && cb(null); });
+    stub(DB, 'allSwaps', function (cb) { cb(null, Object.keys(swaps).map(function (k) { return swaps[k]; })); });
     stub(DB, 'getSwap', function (h, cb) { cb(null, swaps[DB.norm(h)] || null); });
     stub(DB, 'upsertSwap', function (s, cb) { swaps[DB.norm(s.hash)] = s; cb && cb(null); });
     stub(DB, 'deleteSwap', function (h, cb) { delete swaps[DB.norm(h)]; cb && cb(null); });
     stub(EO, 'ensureAllowance', function (o, t, n, cb) { cb(null, true); });
     var contracts = {};
-    stub(EO, 'make', function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, 
+    stub(EO, 'make', function () { return { blockNumber: function (cb) { cb(null, 100n); }, balanceOfAt: function (t, b, cb) { cb(null, 10n ** 30n); }, getContractAt: function (c, b, cb) { cb(null, null); }, 
         newContract: function (mpk, recv, h, tl, tok, sell, req, otc, cb) { locked[DB.norm(h)] = (locked[DB.norm(h)] || 0) + 1; cb(null, '0x' + 'f0'.repeat(32)); },
         getContract: function (cid, cb) { cb(null, contracts[cid] || null); } }; });
     stub(H, 'tokenBalance', function (t, cb) { cb(new Error('not read in this test')); });   // wallet keeper: no plan
@@ -337,7 +338,7 @@
         T.eq('no live order: the reason says so', evsOf(none.state['5'], DB.EV_DECLINED).map(function (e) { return e.note; }), ['Not answered: this maker has no live order.']);
         // CP_LOCK_BURST: waiting its turn is not a decline
         reset(); poll(6200); pub(O1);
-        stub(EO, 'make', function () { return { balanceOf: function (t, cb) { cb(null, 10n ** 30n); }, newContract: function () { /* in flight: never answers */ } }; });
+        stub(EO, 'make', function () { return { blockNumber: function (cb) { cb(null, 100n); }, balanceOfAt: function (t, b, cb) { cb(null, 10n ** 30n); }, getContractAt: function (c, b, cb) { cb(null, null); }, newContract: function () { /* in flight: never answers */ } }; });
         var w1 = lock('21', 6200, '14.256'), w2 = lock('22', 6200, '14.256'), w3 = lock('23', 6200, '14.256');
         poll(6201, [w1, w2, w3]);
         T.eq('burst full: the third lock waits — no decline recorded', evsOf(w3.state['5'], DB.EV_DECLINED).length, 0);

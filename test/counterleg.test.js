@@ -69,6 +69,7 @@
     stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, evsOf(h, ev).length > 0); });
     stub(DB, 'getEvents', function (h, cb) { cb(null, evsOf(h).slice().reverse()); });
     stub(DB, 'logEvent', function (h, ev, tok, a, note, cb) { evs.push({ hash: DB.norm(h), event: ev, token: tok, amount: a, note: note, date: ++tick }); cb && cb(null); });
+    stub(DB, 'allSwaps', function (cb) { cb(null, Object.keys(swaps).map(function (k) { return swaps[k]; })); });
     stub(DB, 'getSwap', function (h, cb) { cb(null, swaps[DB.norm(h)] || null); });
     // as swapdb: `created` stamped when the row is written (same clock as the events' dates, so lastTry can order them)
     stub(DB, 'upsertSwap', function (s, cb) { var c = JSON.parse(JSON.stringify(s)); c.created = c.created || ++tick; swaps[DB.norm(s.hash)] = c; cb && cb(null); });
@@ -79,7 +80,7 @@
     stub(EO, 'make', function (r, p, a) {   // the real ethops (newContract → ethtx), with getContract read from the fake node
         var o = realMake(r, p, a);
         o.getContract = function (cid, cb) { cb(null, !node.primaryLags && node.contracts[String(cid).toLowerCase()] ? { owner: ME } : null); };
-        o.balanceOf = function (t, cb) { cb(null, 10n ** 30n); };   // 0.1.89: the maker's USDT covers every lock here
+        o.blockNumber = function (cb) { cb(null, 100n); }; o.balanceOfAt = function (t, b, cb) { cb(null, 10n ** 30n); }; o.getContractAt = function (c, b, cb) { cb(null, null); };   // 0.1.89: the maker's USDT covers every lock here
         return o;
     });
     var realNc = EH.newContract, realSign = AX.eth.signLegacyTx;

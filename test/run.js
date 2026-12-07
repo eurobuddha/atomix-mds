@@ -49,6 +49,8 @@ sandbox.T = {
     log: (s) => console.log(s)
 };
 sandbox.VECTORS = JSON.parse(read('test/interop_vectors.json'));
+// A source file's text, for tests that check what a file says (R9: the token's name).
+sandbox.SOURCE = (p) => read(p);
 // A SECOND, fully separate engine (its own module state, same files), for tests where two contexts share one kv: the
 // MiniDapp page and its background service. now() is its clock (Date.now and new Date()).
 sandbox.FRESH_ENGINE = function (now) {
