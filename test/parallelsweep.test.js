@@ -181,13 +181,17 @@
         var B3 = [{ maker: maker, minima: '10', usdt: '10.1' }, { maker: maker, minima: '20', usdt: '20.2' }, { maker: maker, minima: '30', usdt: '30.3' }];
         stub(EO, 'ensureAllowance', function (o, t, n, cb) { cb(null, true); });
         wire(function (tok) { return tok === '0x00' ? [coin('0xM1', '1', '0x00'), coin('0xM2', '2', '0x00'), coin('0xM3', '3', '0x00')] : []; });
-        E.sweepBuy(B3, function () { return {}; }, function (t) { said.push(t); });
+        var ended = [];
+        E.sweepBuy(B3, function () { return {}; }, function (t) { said.push(t); }, function (r) { ended.push(r); });
         T.eq('buy: all three parts start at once, best price first, each with its OWN MINIMA notice coin', [started.map(function (s) { return [s.usdt, s.pin.ids]; }), timers.length],
             [[['10.1', ['0xM1']], ['20.2', ['0xM2']], ['30.3', ['0xM3']]], 0]);
         var notStarted = new Error('Not started, nothing was locked. The maker could not be told about this swap (take send: down), so no USDT was locked.'); notStarted.nothingLocked = true;
         started[1].done(notStarted);
-        var unknownLock = new Error('ETH send outcome unknown'); unknownLock.lockMaybeSent = true;
+        var unknownLock = new Error('ETH send outcome unknown'); unknownLock.lockMaybeSent = true; unknownLock.hash = '0x' + 'c3'.repeat(32);
         started[2].done(unknownLock, true); started[0].done();
+        T.eq('0.1.93 (F4/F6): a finished sweep hands its host each part\'s outcome and swap hash (never matched by time), once',
+            ended, [[{ i: 0, outcome: 'locked', hash: '0xh', note: '' }, { i: 1, outcome: 'notsent', hash: '', note: notStarted.message },
+                { i: 2, outcome: 'unknown', hash: '0x' + 'c3'.repeat(32), note: 'ETH send outcome unknown' }]]);
         T.eq('buy: each part ends in its own words; an unknown lock keeps its card open; none stops another', last(),
             'Buy sweep finished — part 1/3 (10.1 USDT): locked, maker notified · part 2/3 (20.2 USDT): not started: ' + notStarted.message
             + ' · part 3/3 (30.3 USDT): MAY have locked (ETH send outcome unknown) — its swap card stays open until the lock is found or refunded');

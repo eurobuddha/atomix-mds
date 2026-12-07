@@ -193,7 +193,8 @@
     //    clock never restarts; and a refusal that proves the endpoint did not take the tx is "not sent", not "unknown".
     function runGap() {
         var savedSign3 = AX.eth.signLegacyTx, signed = [], k = 0, t = 5000000;
-        AX.eth.signLegacyTx = function (tx) { signed.push(tx.nonce); k++; return '0x' + ('0000' + tx.nonce.toString(16)).slice(-4) + ('0000' + k.toString(16)).slice(-4); };   // distinct bytes per signing
+        var prices = [];
+        AX.eth.signLegacyTx = function (tx) { signed.push(tx.nonce); prices.push(tx.gasPriceWei); k++; return '0x' + ('0000' + tx.nonce.toString(16)).slice(-4) + ('0000' + k.toString(16)).slice(-4); };   // distinct bytes per signing
         ETX._setNow(function () { return t; });
         var pending = 7, mode = [], sent = [];
         var rpc = { url: 'u', getTransactionCount: function (a, cb) { cb(null, BigInt(pending)); }, gasPrice: function (cb) { cb(null, 1000000000n); },
@@ -280,15 +281,54 @@
             mode = []; send(outG);
             T.eq('T1: the gap is settled: the following send signs 8, and the expired lock is still never sent again',
                 [signed[2], sent.filter(function (r) { return r === lockRaw; }).length], [8, 1]);
-            // the expired lock may already sit in a pool at a higher price: our fill is refused as underpriced → forget it
-            ETX.resetAll(); signed = []; sent = []; pending = 7;
+            // 0.1.93 (fourth review F1): the replacement must OUTBID the expired lock in the pools (+12.5%, rounded up);
+            // 0.1.92 signed it at the same quote, which every node refuses as underpriced
+            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
             var outH = []; dl = t + 30000; mode = ['lost'];
             ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock2', 0n, 100000n, function (e, h) { outH.push(e || h); }, lockAuth);
             lockRaw = sent[0];
-            t = dl + 1000; mode = ['replacement transaction underpriced']; send(outH);
-            mode = []; send(outH);
-            T.eq('T1: an expired lock held in a pool (fill refused, slot taken): forgotten, never re-sent; the next send signs 8',
-                [sent.filter(function (r) { return r === lockRaw; }).length, signed, typeof outH[2]], [1, [7, 7, 8], 'string']);
+            t = dl + 1000; mode = []; send(outH);
+            T.eq('F1: the expired lock (1.125 gwei) is replaced at its nonce at >= its price + 12.5% rounded up (1265625000 wei), not at the same quote',
+                [signed, prices[1] >= 1265625000n, prices[1] > prices[0]], [[7, 7], true, true]);
+            // underpriced anyway (a node asking more): the expired lock still waits in a pool → its nonce is KEPT, and the
+            // next replacement bids above the refused one; 0.1.92 forgot it and signed 8, queued behind the expired lock
+            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
+            var outI = []; dl = t + 30000; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock3', 0n, 100000n, function (e, h) { outI.push(e || h); }, lockAuth);
+            lockRaw = sent[0];
+            t = dl + 1000; mode = ['replacement transaction underpriced']; send(outI);
+            mode = []; send(outI);
+            T.eq('F1: a replacement refused as underpriced keeps the expired lock\'s nonce: the next send replaces it at 7, bidding higher again; the lock is never re-sent',
+                [signed, prices[2] > prices[1], !!(outI[1] && outI[1].notSent), typeof outI[2], sent.filter(function (r) { return r === lockRaw; }).length], [[7, 7, 7], true, true, 'string', 1]);
+            // "pending" already past its nonce: that may be the expired lock itself in a pool → still replaced, not dropped
+            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
+            var outJ = []; dl = t + 30000; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock4', 0n, 100000n, function (e, h) { outJ.push(e || h); }, lockAuth);
+            pending = 8; t = dl + 1000; mode = []; send(outJ);
+            T.eq('F1: a pending count past the expired lock\'s nonce (it may be waiting in a pool) does not drop it: the next send replaces it at 7',
+                signed, [7, 7]);
+            // "nonce too low" on the replacement: that nonce is MINED → forgotten, and this same send goes out at once above it
+            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
+            var outK = []; dl = t + 30000; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock5', 0n, 100000n, function (e, h) { outK.push(e || h); }, lockAuth);
+            pending = 8; t = dl + 1000; mode = ['nonce too low']; send(outK);
+            T.eq('F1: the replacement meets "nonce too low" (mined): the send is signed again at 8 in the same call and goes out',
+                [signed, typeof outK[1]], [[7, 7, 8], 'string']);
+            // no real send comes: with timers, a zero-value transfer to myself replaces the expired lock at the bump
+            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
+            var timers = [], hadTimer = Object.prototype.hasOwnProperty.call(globalThis, 'setTimeout'), oldTimer = globalThis.setTimeout, tos = [];
+            globalThis.setTimeout = function (fn) { timers.push(fn); };
+            var realSign = AX.eth.signLegacyTx;
+            AX.eth.signLegacyTx = function (tx) { tos.push(tx.to + ':' + String(tx.value) + ':' + tx.data); return realSign(tx); };
+            try {
+                dl = t + 30000; mode = ['lost'];
+                ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock6', 0n, 100000n, function () {}, lockAuth);
+                (timers.shift() || function () {})();  // 30 s: the deadline has not passed → nothing sent, watching again
+                var early = sent.length;
+                t = dl + 1000; mode = []; (timers.shift() || function () {})();
+            } finally { AX.eth.signLegacyTx = realSign; if (hadTimer) globalThis.setTimeout = oldTimer; else delete globalThis.setTimeout; }
+            T.eq('F1: no send of mine is coming: once the deadline has passed a zero-value self-transfer replaces the expired lock at its nonce, at the bump',
+                [early, signed, tos[1], prices[1] > prices[0]], [1, [7, 7], '0xGAP:0:0x', true]);
         } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); }
     }
 

@@ -8,12 +8,15 @@
 
     function world() {
         var w = { t: 1e12, sql: SQL_DB(), hold: null, held: [], sent: [], ncHold: false, ncHeld: [], balHold: false, balHeld: [], failSwapWrite: false, n: 0,
-            failReadAfterInsert: false, failNextRead: false };
+            failReadAfterInsert: false, failNextRead: false, failNextDelete: false, holdRelease: false, released: [] };
         // every engine's MDS.sql: the shared database, with a test gate that can hold (or fail) a write to `swaps`
         w.gatedSql = function (q, cb) {
             var swapWrite = /^\s*(INSERT|MERGE)\s+INTO\s+`swaps`/i.test(q);
             if (swapWrite && w.failSwapWrite) return cb({ status: false, error: 'disk full' });
             if (swapWrite && w.hold) { w.hold = null; return w.held.push(function () { w.sql(q, cb); }); }
+            if (w.failResidAlter && /ADD COLUMN `resid`/i.test(q)) { w.failResidAlter--; return cb({ status: false, error: 'disk full' }); }
+            if (w.failNextDelete && /^\s*DELETE\s+FROM\s+`swaps`/i.test(q)) { w.failNextDelete = false; return cb({ status: false, error: 'delete failed' }); }
+            if (w.holdRelease && /^\s*UPDATE\s+`ax_ethlock`\s+SET\s+`owner`=''/i.test(q)) { w.holdRelease = false; return w.released.push(function () { w.sql(q, cb); }); }
             if (/^\s*INSERT\s+INTO\s+`swaps`/i.test(q) && w.failReadAfterInsert) { w.failReadAfterInsert = false; w.failNextRead = true; }
             else if (w.failNextRead && /^\s*SELECT \* FROM `swaps` WHERE `hash`/i.test(q)) { w.failNextRead = false; return cb({ status: false, error: 'read failed' }); }
             w.sql(q, cb);
@@ -177,4 +180,28 @@
     while (gate.length) gate.shift()();
     T.eq('T4: three minutes after a step hung, the timer gave it up: every queued buy is answered (one 60 locks, the rest short), none waits for a fifth request',
         [before, outs, w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [0, ['refused', 'ok', 'short', 'short'], ['p:60']]);
+    // ===== 0.1.93, fourth review F2: a reservation's clean-up that fails, or a lease release that hangs, never leaks it =====
+    w = world(); D = engine(w, 'd');
+    w.failReadAfterInsert = true; w.failNextDelete = true;   // committed, read-back failed, and its clean-up delete failed too
+    var t10 = taker(D, 60);
+    var leaked = rowOf(D, '0x' + ('6401').repeat(16));
+    maker(D, 'e3', 60);                                      // the next reserve step retries the clean-up first
+    T.eq('F2: a failed clean-up is retried on the next reserve step: the unconfirmed 60 is removed and the maker answers 60 against 100',
+        [!!(t10 && t10.e && t10.e.nothingLocked), !!leaked, rowOf(D, '0x' + ('6401').repeat(16)), w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, true, null, ['d:60']]);
+    w = world(); gate = [];
+    page = engine(w, 'p', { setTimeout: function (fn, ms) { if (ms > 1000) gate.push(fn); } });
+    w.holdRelease = true;                                    // the reservation is written and read back; releasing the lease hangs
+    var t11 = null;
+    page.engine.startBuy({ mpk: '0xMAKERMPK', eth: '0x' + 'ab'.repeat(20) }, 'USDT', '60', '20000', false, function (e, h) { t11 = { e: e, h: h }; });
+    w.t += 3 * 60 * 1000;
+    while (gate.length) gate.shift()();
+    T.eq('F2: a lease release that hangs after the reservation was made does not undo it: the buy locks its 60 (0.1.92: refused, its row left reserving)',
+        [!!(t11 && !t11.e), w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, ['p:60']]);
+    // ===== F3: the `resid` column is required, checked, and retried — never silently missing =====
+    w = world(); w.failResidAlter = 2;                       // the migration fails at init and once more
+    D = engine(w, 'd');
+    var t12 = taker(D, 10);
+    var t13 = taker(D, 10);                                   // the next reservation adds the column and goes on
+    T.eq('F3: a failed `resid` migration refuses USDT locks with the reason, then is retried: the next buy adds the column and locks (0.1.92: refused for ever)',
+        [!!(t12 && t12.e && t12.e.nothingLocked && /resid/.test(t12.e.message)), !!(t13 && !t13.e), w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, true, ['d:10']]);
 })();
