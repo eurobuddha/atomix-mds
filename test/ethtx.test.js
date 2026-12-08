@@ -204,6 +204,7 @@
                 sent.push(raw);
                 var m = mode.shift() || 'ok';
                 if (m === 'ok') return cb(null, '0x' + 'ee'.repeat(32));
+                if (m === 'hang') return;   // the app is killed while these bytes are on the wire: no answer ever
                 var e = new Error('eth_sendRawTransaction failed on all RPCs: ' + m);
                 e.rejectedByAll = m === 'lost' ? null : [m, m, m];
                 cb(e);
@@ -360,6 +361,49 @@
             T.eq('X2: before() gets nonce 12 and the full tx hash ahead of the broadcast; a refusal there sends nothing (notSent)',
                 [seen[0][0], seen[0][1] === '0x' + AX.hex.to(AX.eth.keccakBytes(AX.hex.from(sent[0]))), seen[0][2], sent.length, !!(outB4[1] && outB4[1].notSent), Object.keys(kvs).length],
                 [12, true, 0, 1, true, 0]);
+
+            // X1-R (0.1.96, verify of the sixth review): the original bytes are kept for good beside the fee-bumped copy, and
+            // go out whenever that copy is not clearly accepted: refused, silent (one endpoint timed out / answered HTML),
+            // or never answered because the app was killed, also after a restart
+            var FUNDS = 'insufficient funds for gas * price + value', rowOf = function () { var ks = Object.keys(kvs); return ks.length === 1 ? JSON.parse(kvs[ks[0]]) : null; };
+            ETX.resetAll(); kvs = {}; signed = []; sent = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outY = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outY.push(e || h); });
+            quote = 4000000000n; mode = ['lost', 'ok', 'ok']; send(outY);
+            T.eq('X1-R (a): the sped-up copy gets no clear answer (one endpoint silent) → the original bytes go out too, the withdraw signs 8 (0.1.95: ETH_GAP, the original dropped)',
+                [sent.length, sent[1] !== sent[0], sent[2] === sent[0], signed, typeof outY[1], onlyLockAt7()], [4, true, true, [7, 7, 8], 'string', true]);
+            T.eq('X1-R: the stored row keeps the ORIGINAL bytes and the sped-up copy beside them', [rowOf().raw === sent[0], rowOf().bump && rowOf().bump.raw === sent[1]], [true, true]);
+            // restart: both silent first (a gap), then after the restart with the quote back down the copy is refused for funds,
+            // the original is in a pool, and the withdraw signs 8
+            ETX.resetAll(); kvs = {}; signed = []; sent = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outZ = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outZ.push(e || h); });
+            quote = 4000000000n; mode = ['lost', 'lost']; send(outZ);
+            var gapZ = !!(outZ[1] && outZ[1].gap), origZ = sent[0], bumpZ = sent[1];
+            ETX.resetAll(); quote = 1000000000n; mode = [FUNDS, 'already known', 'ok']; send(outZ);
+            T.eq('X1-R (restart): after a restart the stored sped-up copy and then the original go out; the withdraw signs 8 (0.1.95: the row held only the copy, ETH_GAP for good)',
+                [gapZ, sent.slice(3, 5), signed[signed.length - 1], typeof outZ[2], rowOf().raw === origZ, rowOf().bump], [true, [bumpZ, origZ], 8, 'string', true, null]);
+            // killed while the sped-up copy is on the wire; after the restart every endpoint refuses that copy for funds
+            ETX.resetAll(); kvs = {}; signed = []; sent = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outK = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outK.push(e || h); });
+            quote = 4000000000n; mode = ['hang']; send(outK);
+            var origK = sent[0], bumpK = sent[1];
+            ETX.resetAll(); quote = 1000000000n; mode = [FUNDS, 'ok', 'ok']; send(outK);
+            T.eq('X1-R (crash): killed mid-broadcast of the sped-up copy; after the restart the original bytes go out and the withdraw signs 8 (0.1.95: ETH_GAP)',
+                [outK.length, sent.slice(2, 4), signed[signed.length - 1], typeof outK[0] === 'object', typeof outK[1], onlyLockAt7()], [2, [bumpK, origK], 8, true, 'string', true]);
+            // a retry of the same call, once the chain mined past it, looks up the sped-up copy too: it may be the one that mined
+            ETX.resetAll(); kvs = {}; signed = []; sent = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outL = [], hashOf = function (r) { return '0x' + AX.hex.to(AX.eth.keccakBytes(AX.hex.from(r))); };
+            rpc.endpoints = ['a']; rpc.callOn = function (ep, m, p, cb) { cb(null, sent[1] && p[0] === hashOf(sent[1]) ? { hash: p[0] } : null); };
+            mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outL.push(e || h); });
+            quote = 4000000000n; mode = ['lost', 'ok', 'ok']; send(outL);
+            minedN = 9; pending = 9; var nL = signed.length;
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outL.push(e || h); });
+            T.eq('X1-R: a retry of the lock\'s call after nonce 7 mined is answered with the sped-up copy\'s hash, nothing signed (0.1.95: only the original was looked up, so it signed again)',
+                [outL[2], signed.length - nL], [hashOf(sent[1]), 0]);
+            delete rpc.endpoints; delete rpc.callOn;
         } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); if (ETX.useStore) ETX.useStore(null); }
     }
 
