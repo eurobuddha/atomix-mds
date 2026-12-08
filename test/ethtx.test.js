@@ -308,7 +308,59 @@
                 [datas, String(prices[1]), sent.indexOf(sent[0], 1)], [['7:0xlock', '7:0xlock', '8:0x' + ('0000' + dk.toString(16)).slice(-4)], '4500000000', -1]);
             mode = []; ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outS.push(e || h); });
             T.eq('0.1.94: a retry of that same call is answered with the sped-up tx and signs nothing', [outS[2], signed.length], [sent[1] && ('0x' + AX.hex.to(AX.eth.keccakBytes(AX.hex.from(sent[1])))), 3]);
-        } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); }
+
+            // X1 (sixth review, part 2): the sped-up copy is refused everywhere ("insufficient funds" at the higher price);
+            // the ORIGINAL bytes, which the wallet can pay, go out in the same pass and the withdraw signs 8
+            ETX.resetAll(); signed = []; sent = []; prices = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outX = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outX.push(e || h); });
+            quote = 4000000000n; t += 3600000; mode = ['insufficient funds for gas * price + value', 'ok', 'ok']; send(outX);
+            T.eq('X1: a sped-up copy refused for funds → the original bytes go out, then the withdraw signs 8 (0.1.94: ETH_GAP, nothing signed, for every later send)',
+                [sent.length, sent[1] !== sent[0], sent[2] === sent[0], signed[signed.length - 1], typeof outX[1]], [4, true, true, 8, 'string']);
+            // and with the original refused too (the wallet cannot pay even that), it stays a gap: nothing else at 7 or above
+            ETX.resetAll(); signed = []; sent = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outX2 = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outX2.push(e || h); });
+            quote = 4000000000n; mode = ['insufficient funds for gas * price + value', 'insufficient funds for gas * price + value']; send(outX2);
+            T.eq('X1: original refused as well → ETH_GAP, only the lock\'s own call was ever signed at 7, nothing above it',
+                [sent.length, !!(outX2[1] && outX2[1].gap), signed, onlyLockAt7()], [3, true, [7, 7], true]);
+
+            // limit (a), sixth review part 2: an unknown attempt survives a restart. Its nonce and bytes are stored BEFORE the
+            // broadcast and reloaded on first use, so after the restart its bytes go out first and the next call signs 8.
+            var kvs = {}, rowAtBroadcast = null, failSet = false, store = {
+                kvSet: function (k, v, cb) { if (failSet) return cb(new Error('sql failed: Database is closed')); kvs[k] = String(v); cb(null); },
+                kvDel: function (k, cb) { delete kvs[k]; cb && cb(null); },
+                sql: function (q, cb) { var m = /^SELECT k, v FROM ax_kv WHERE k LIKE '(.*)%'$/.exec(q), rows = [];
+                    if (!m) return cb({ status: false, error: 'unexpected sql ' + q });
+                    Object.keys(kvs).forEach(function (k) { if (k.indexOf(m[1].split("''").join("'")) === 0) rows.push({ K: k, V: kvs[k] }); }); cb({ status: true, rows: rows }); } };
+            if (ETX.useStore) ETX.useStore(store);
+            var realSend = rpc.sendRawTransaction;
+            rpc.sendRawTransaction = function (raw, cb) { if (rowAtBroadcast === null) rowAtBroadcast = Object.keys(kvs).filter(function (k) { return JSON.parse(kvs[k]).raw === raw; }).length; realSend(raw, cb); };
+            ETX.resetAll(); signed = []; sent = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outR = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outR.push(e || h); });
+            T.eq('limit (a): the attempt is in the store before its broadcast', rowAtBroadcast, 1);
+            ETX.resetAll();                                                   // restart: memory gone, the store stays
+            mode = ['already known', 'ok']; send(outR);
+            T.eq('limit (a): after a restart the unknown lock\'s bytes go out first and the withdraw signs 8; nothing else is ever signed at 7 (0.1.94: the withdraw took 7)',
+                [sent[1] === sent[0], signed, onlyLockAt7(), typeof outR[1]], [true, [7, 8], true, 'string']);
+            T.eq('limit (a): a clear send leaves no row; the unknown one stays', Object.keys(kvs).map(function (k) { return k.split('_').pop(); }), ['7']);
+            minedN = 9; pending = 9; ETX.resetAll(); mode = []; send(outR);
+            T.eq('limit (a): once the chain mined past it, the row goes and nothing is re-sent', [Object.keys(kvs).length, signed[signed.length - 1], sent.length, sent[3] !== sent[0]], [0, 9, 4, true]);
+            failSet = true; var nS2 = sent.length; send(outR);
+            T.ok('limit (a): an attempt that cannot be stored is not broadcast (notSent, ETH_STORE)', sent.length === nS2 && outR[3] && outR[3].notSent && /^ETH_STORE/.test(outR[3].message));
+            rpc.sendRawTransaction = realSend;
+            // X2 support: before(info, go) is told the full hash and nonce after signing, before the broadcast; an error stops it
+            failSet = false; ETX.resetAll(); kvs = {}; signed = []; sent = []; pending = 12; minedN = 12; mode = [];
+            var seen = [], outB4 = [];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xTo', '0xpay', 0n, 100000n, function (e, h) { outB4.push(e || h); }, null,
+                function (info, go) { seen.push([info.nonce, info.hash, sent.length]); go(null); });
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xTo', '0xpay2', 0n, 100000n, function (e, h) { outB4.push(e || h); }, null,
+                function (info, go) { go(new Error('record refused')); });
+            T.eq('X2: before() gets nonce 12 and the full tx hash ahead of the broadcast; a refusal there sends nothing (notSent)',
+                [seen[0][0], seen[0][1] === '0x' + AX.hex.to(AX.eth.keccakBytes(AX.hex.from(sent[0]))), seen[0][2], sent.length, !!(outB4[1] && outB4[1].notSent), Object.keys(kvs).length],
+                [12, true, 0, 1, true, 0]);
+        } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); if (ETX.useStore) ETX.useStore(null); }
     }
 
     run();

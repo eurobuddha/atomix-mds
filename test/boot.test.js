@@ -79,9 +79,11 @@
             T.ok('boot derived both currency identities', ctx && !!ctx.identities.minima && !!ctx.identities.mxusdt);
             T.ok('boot derived the ETH address', ctx && /^0x[0-9a-f]{40}$/i.test(ctx.eth.address));
             T.eq('boot captured the HTLC identity key', ctx && ctx.htlc.publickey, '0xPUB');
+            T.ok('0.1.95: boot wires the Ethereum attempt store (an unknown send survives a restart)', AX.ethtx._storeOf() === AX.mds);
         });
     } finally {
         globalThis.MDS = saved;
         AX.ethtx.useLock(null, null);   // test D's boot wired the CAS lock to the mock MDS — unwire for later suites
+        AX.ethtx.useStore(null);        // and (0.1.95) the attempt store
     }
 })();
