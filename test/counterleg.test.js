@@ -24,7 +24,7 @@
         },
         gasPrice: function (cb) { cb(null, 1000000000n); },
         baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
-        sendRawTransaction: function (raw, cb) {
+        getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) {
             var m = meta[raw], how = node.plan.shift() || 'ok';
             if (m.h) node.tries[m.h] = (node.tries[m.h] || 0) + 1;
             function refuse(msg) { var e = new Error('eth_sendRawTransaction failed on all RPCs: ' + msg); e.rejectedByAll = [msg, msg, msg]; cb(e); }

@@ -22,7 +22,7 @@
         MK.resetForReload(); MK._resetBalanceWatch();
         MK.configure({ identity: { publicId: function () { return '0x' + 'ab'.repeat(64); } }, myMinimaPk: MYPK, ethAddr: '0xMAKERETH',
             notify: noop, onOrder: noop });
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xMAKERETH',
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: '0xMAKERETH',
             myMinimaPk: MYPK, myMinimaAddr: 'MxADDR', getOrder: function () { return paused ? null : MK.currentOrder(); },
             notify: function (t, b) { notes.push(t + ': ' + b); }, onSwapsChanged: noop });
     }

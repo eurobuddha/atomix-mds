@@ -95,7 +95,7 @@
         var wasPaused = H.ETH_FIRST_PAUSED; H.ETH_FIRST_PAUSED = true;
         var po = O.make(), pp = O.pair(true, 0, 0, 1); pp.asks = [O.level(1.01, 100)]; po.pairs.USDT = pp;
         R._reset();
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xME',
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: '0xME',
             myMinimaPk: '0xMYPK', myMinimaAddr: 'MxADDR', myIdentity: AX.identity.fromSeed('h13-maker', 'usdtswap'),
             getOrder: function () { return po; }, notify: function () {}, onSwapsChanged: function () {} });
         try {

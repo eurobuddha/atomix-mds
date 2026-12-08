@@ -463,7 +463,7 @@
         var heldNonce = null, raws = 0, late2 = false, r2a = null, r2b = null;
         var frpc = { getTransactionCount: function (a, cb) { if (!heldNonce) { heldNonce = cb; return; } cb(null, 1n); },
             gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
-            sendRawTransaction: function (raw, cb) { raws++; cb(null, '0x' + ('a' + raws).repeat(32)); } };
+            getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) { raws++; cb(null, '0x' + ('a' + raws).repeat(32)); } };
         var o2 = EO.make(frpc, '0x' + '11'.repeat(32), '0x' + '9a'.repeat(20));
         o2.approve(EO.NET.usdt, 1n, function (e, h) { r2a = { e: e, h: h }; });
         o2.newContract('0x' + '11'.repeat(32), '0xdead', '0x' + '22'.repeat(32), 1800000000n, EO.NET.usdt, 5000000n, 1n, false,
@@ -481,7 +481,7 @@
                 cb({ status: true, response: cs[0] });
             });
             var frpc3 = { getTransactionCount: function (a, cb) { cb(null, 0n); }, gasPrice: function (cb) { cb(null, 1000000000n); },
-                baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, sendRawTransaction: function (raw, cb, au) { rr.sendRawTransaction(raw, cb, au); } };
+                baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb, au) { rr.sendRawTransaction(raw, cb, au); } };
             EO.make(frpc3, '0x' + '11'.repeat(32), '0x' + '9a'.repeat(20)).newContract('0x' + '11'.repeat(32), '0xdead', '0x' + '33'.repeat(32),
                 1800000000n, EO.NET.usdt, 5000000n, 1n, false, function (e, h) { r2c = { e: e, h: h }; }, function () { return late3 ? 'past the notice deadline' : null; });
             T.eq('R2: deadline passes during the first endpoint attempt (' + cs[1] + ') → no other endpoint is tried; '

@@ -32,7 +32,7 @@
             getMinedCount: function (a, cb) { cb(null, BigInt(S.nonce)); },
             getTransactionCount: function (a, cb) { if (S.lag !== null) { var l = S.lag; S.lag = null; return cb(null, BigInt(l)); } cb(null, BigInt(S.pending())); },
             gasPrice: function (cb) { cb(null, S.quote); }, baseFeePerGasOrZero: function (cb) { cb(null, S.baseFee); },
-            sendRawTransaction: function (raw, cb) {
+            getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) {
                 S.seen.push(raw);
                 var e;
                 if (S.net === 'lost') { e = new Error('eth_sendRawTransaction failed on all RPCs: transport'); e.rejectedByAll = null; return cb(e); }
@@ -138,7 +138,7 @@
             ETX.resetAll(); var got = null;
             var r = { url: 'u', getTransactionCount: function (a, cb) { cb(null, 7n); }, gasPrice: function (cb) { cb(null, 1000000000n); },
                 baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
-                sendRawTransaction: function (raw, cb) { var e = new Error('eth_sendRawTransaction failed on all RPCs: ' + msg); e.rejectedByAll = [msg, msg]; cb(e); } };
+                getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) { var e = new Error('eth_sendRawTransaction failed on all RPCs: ' + msg); e.rejectedByAll = [msg, msg]; cb(e); } };
             ETX.send(r, PRIV, '0xCLS', 1, TO, '0x', 1n, 21000n, function (e) { got = e; });
             return got && got.notSent ? 'notSent' : 'unknown';
         }
@@ -151,7 +151,7 @@
             ETX.resetAll(); var seq = ['lost', 'AlreadyKnown', 'ok'], got = [], nonces = [];
             var r = { url: 'u', getTransactionCount: function (a, cb) { cb(null, 7n); }, gasPrice: function (cb) { cb(null, 1000000000n); },
                 baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
-                sendRawTransaction: function (raw, cb) {
+                getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) {
                     var m = seq.shift(); if (m === 'ok') { nonces.push(txs[raw].nonce); return cb(null, hashOf(raw)); }
                     var e = new Error('eth_sendRawTransaction failed on all RPCs: ' + m); e.rejectedByAll = m === 'lost' ? null : [m, m]; cb(e);
                 } };

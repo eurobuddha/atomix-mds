@@ -125,7 +125,7 @@
         var wasX = AX.settle.secondEndpointAgrees; AX.settle.secondEndpointAgrees = function (cid, c, cb) { cb(true); };
         var po = AX.order.make(), pp = AX.order.pair(true, 0, 0, 1); pp.asks = [AX.order.level(1.01, 100)]; po.pairs.USDT = pp; po.usdtAvail = 500; po.minimaAvail = 500;
         R._reset(); IW._reset();
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: ETHCTX.ethAddr,
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: ETHCTX.ethAddr,
             myMinimaPk: H32('0b'), myMinimaAddr: ORPHAN, myIdentity: AX.identity.fromSeed('r81-maker', 'usdtswap'),
             getOrder: function () { return po; }, notify: function () {}, onSwapsChanged: function () {} });
         try {

@@ -172,7 +172,7 @@
         stub(H, 'lockFromCoins', function (a, cb) { locked.push('lock'); });
         var makerId = AX.identity.fromSeed('limits-maker', 'usdtswap'), takerId = AX.identity.fromSeed('limits-taker', 'usdtswap');
         R._reset();
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xME',
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: '0xME',
             myMinimaPk: '0xMYPK', myMinimaAddr: 'MxADDR', myIdentity: makerId, getOrder: function () { return mxAsk; },
             notify: function () {}, onSwapsChanged: function () {} });
         function contract(h, give, pay) {

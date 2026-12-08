@@ -22,6 +22,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         stub(DB, 'logEvent', function (h, ev, t, a, note, cb) { evs.push({ hash: DB.norm(h), event: ev, token: t, note: note, date: ++tick }); cb && cb(null); });
         stub(DB, 'getSwap', function (h, cb) { cb(null, swaps[DB.norm(h)] || null); });
         stub(DB, 'allSwaps', function (cb) { cb(null, Object.keys(swaps).map(function (k) { return swaps[k]; })); });
+        stub(DB, 'activeHashes', function (cb) { cb(null, []); });   // 0.1.97: the ETH reserve counts open swaps (none here)
         stub(DB, 'upsertSwap', function (s, cb) { cb && cb(null); });
         stub(DB, 'deleteSwap', function (h, cb) { cb && cb(null); });
         stub(DB, 'setSwapStatus', function (h, s, cb) { cb && cb(null); });
@@ -48,7 +49,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         var o = O.make(), p = O.pair(true, 0, 0, 1); p.asks = [O.level(1.01, 100)]; o.pairs.USDT = p;
         var order = o, NOW = 2000000000;
         R._reset();
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xME',
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: '0xME',
             myMinimaPk: '0xMYPK', myMinimaAddr: 'MxADDR', myIdentity: maker, getOrder: function () { return order; },
             notify: function () {}, onSwapsChanged: function () {} });
         var contracts = {};
@@ -146,7 +147,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
         ST._reset(); ST.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xME',
             myMinimaPk: '0xMYPK', myMinimaAddr: 'MxADDR', notify: function (t, b) { notes.push(t + ': ' + b); }, onSwapsChanged: function () {} });
         R._reset(); R._resetKeeper();
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xME',
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: '0xME',
             myMinimaPk: '0xMYPK', myMinimaAddr: 'MxADDR', myIdentity: taker, getOrder: function () { return null; },
             notify: function () {}, onSwapsChanged: function () {} });
         var scanned = false;
@@ -177,7 +178,7 @@ var __xcheckWas = AX.settle && AX.settle.secondEndpointAgrees; if (AX.settle) AX
 
         // maker side of the same scan: the handshake's AUTHENTICATED sender becomes where notices go
         R._reset();
-        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); } }, ethPriv: H32('11'), ethAddr: '0xME',
+        R.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, NOW); }, gasPrice: function (cb) { cb(null, 1000000000n); }, baseFeePerGasOrZero: function (cb) { cb(null, 0n); }, getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); } }, ethPriv: H32('11'), ethAddr: '0xME',
             myMinimaPk: '0xMYPK', myMinimaAddr: 'MxADDR', myIdentity: maker, getOrder: function () { return o; },
             notify: function () {}, onSwapsChanged: function () {} });
         posted.length = 0;

@@ -10,7 +10,7 @@
             getTransactionCount: function (addr, cb) { cb(null, BigInt(getPending())); },
             gasPrice: function (cb) { cb(null, opts.gp == null ? 1000000000n : opts.gp); },
             baseFeePerGasOrZero: function (cb) { cb(null, opts.baseFee == null ? 0n : opts.baseFee); },
-            sendRawTransaction: function (raw, cb) {
+            getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) {
                 if (opts.failNext) { opts.failNext = false; return cb(new Error('broadcast dropped')); }
                 this.sent.push(raw); cb(null, '0x' + 'ab'.repeat(31) + (this.sent.length < 16 ? '0' : '') + this.sent.length.toString(16));
             }
@@ -153,7 +153,7 @@
             getTransactionCount: function (addr, cb) { order.push('read'); released.push(function () { cb(null, 5n); }); },
             gasPrice: function (cb) { cb(null, 1000000000n); },
             baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
-            sendRawTransaction: function (raw, cb) { order.push('send'); cb(null, '0x' + 'ee'.repeat(32)); }
+            getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) { order.push('send'); cb(null, '0x' + 'ee'.repeat(32)); }
         };
         ETX.send(asyncRpc, '0x' + '11'.repeat(32), '0xASYNC', 1, '0xTo', '0xdata', 0n, 500000n, function () {});
         ETX.send(asyncRpc, '0x' + '11'.repeat(32), '0xASYNC', 1, '0xTo', '0xdata', 0n, 500000n, function () {});
@@ -200,7 +200,7 @@
         var rpc = { url: 'u', getTransactionCount: function (a, cb) { cb(null, BigInt(pending)); }, gasPrice: function (cb) { cb(null, quote); },
             getMinedCount: function (a, cb) { cb(null, BigInt(minedN)); },
             baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
-            sendRawTransaction: function (raw, cb) {
+            getBalance: function (a, cb) { cb(null, 1000000000000000000000000n); },   /* 0.1.97: plenty, the ETH reserve is tested in makergas.test.js */ sendRawTransaction: function (raw, cb) {
                 sent.push(raw);
                 var m = mode.shift() || 'ok';
                 if (m === 'ok') return cb(null, '0x' + 'ee'.repeat(32));
