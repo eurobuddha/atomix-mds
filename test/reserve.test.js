@@ -15,6 +15,7 @@
             if (swapWrite && w.failSwapWrite) return cb({ status: false, error: 'disk full' });
             if (swapWrite && w.hold) { w.hold = null; return w.held.push(function () { w.sql(q, cb); }); }
             if (w.failResidAlter && /ADD COLUMN `resid`/i.test(q)) { w.failResidAlter--; return cb({ status: false, error: 'disk full' }); }
+            if (w.holdNextDelete && /^\s*DELETE\s+FROM\s+`swaps`/i.test(q)) { w.holdNextDelete = false; return; }   // never answers
             if (w.failNextDelete && /^\s*DELETE\s+FROM\s+`swaps`/i.test(q)) { w.failNextDelete = false; return cb({ status: false, error: 'delete failed' }); }
             if (w.holdRelease && /^\s*UPDATE\s+`ax_ethlock`\s+SET\s+`owner`=''/i.test(q)) { w.holdRelease = false; return w.released.push(function () { w.sql(q, cb); }); }
             if (/^\s*INSERT\s+INTO\s+`swaps`/i.test(q) && w.failReadAfterInsert) { w.failReadAfterInsert = false; w.failNextRead = true; }
@@ -197,6 +198,19 @@
     while (gate.length) gate.shift()();
     T.eq('F2: a lease release that hangs after the reservation was made does not undo it: the buy locks its 60 (0.1.92: refused, its row left reserving)',
         [!!(t11 && !t11.e), w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, ['p:60']]);
+    // ===== 0.1.94 (fifth review, Later): a retried clean-up that HANGS keeps its entry for the next step =====
+    w = world(); gate = [];
+    page = engine(w, 'p', { setTimeout: function (fn, ms) { if (ms > 1000) gate.push(fn); } });
+    w.failReadAfterInsert = true; w.failNextDelete = true;
+    var t14 = taker(page, 60);
+    w.holdNextDelete = true;
+    var t15 = null;                                          // its step retries the clean-up first, and that delete hangs
+    page.engine.startBuy({ mpk: '0xMAKERMPK', eth: '0x' + 'ab'.repeat(20) }, 'USDT', '10', String(10 / 0.003), false, function (e, h) { t15 = { e: e, h: h }; });
+    w.t += 3 * 60 * 1000;
+    while (gate.length) gate.shift()();                      // the hung step is given up
+    maker(page, 'e4', 60);                                   // the next step retries it again: removed, 60 against 100
+    T.eq('Later: a retried clean-up that hangs is not lost: the next step removes the unconfirmed 60 and the maker answers 60 (0.1.93: kept reserving, the maker was refused as short)',
+        [!!(t14 && t14.e && t14.e.nothingLocked), !!(t15 && t15.e), rowOf(page, '0x' + ('7001').repeat(16)), w.sent.map(function (x) { return x.by + ':' + x.usdt; })], [true, true, null, ['p:60']]);
     // ===== F3: the `resid` column is required, checked, and retried — never silently missing =====
     w = world(); w.failResidAlter = 2;                       // the migration fails at init and once more
     D = engine(w, 'd');

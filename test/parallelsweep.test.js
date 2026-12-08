@@ -606,6 +606,60 @@
         // R9: the take channel's header names the Minima dollar token MxUSD
         T.ok('R9: lib/take.js never says mxUSDT', typeof SOURCE === 'function' && !/mxUSDT/.test(SOURCE('lib/take.js')));
 
+        // ======================= 9. a sweep's waits never delay settlement (Android review: a sell sweep held claims, ===
+        // withdraws and refunds for up to 40 minutes, longer than a 30-minute counter-leg). In ONE engine context (the
+        // desktop runs the sweep and service.js's settle in the same vm) a sell sweep sits in its funding / split wait for 40
+        // simulated minutes; at minutes 1, 20 and 40 a counter-leg withdraw, a claim and a refund each go out in that very poll.
+        (function () {
+            var acts = [], polled = [];
+            wire(function () { return splits.length ? [] : [coin('0xBIG', '500')]; });
+            E.sweepSell(SIX.slice(0, 2), function () { return {}; }, function (t) { said.push(t); });
+            splits[0].cb(new Error('POSTED:the node queued the post for approval (pending) — its outcome is unknown'));   // the longest wait
+            // from minute 19 its coin read never answers (stock mds.js drops a 4xx/5xx): the sweep is held in its wait
+            var hung = [];
+            stub(H, 'mySpendableCoins', function (tok, cb) { if (clock - 1e12 >= 19 * 60000) return hung.push(cb); cb(null, []); });
+            ST._reset();
+            ST.configure({ rpc: { latestBlockTimestamp: function (cb) { cb(null, 2000000000); } }, ethPriv: '0x' + '11'.repeat(32), ethAddr: '0xETH',
+                myMinimaPk: '0x0B0B', myMinimaAddr: 'MxADDR', notify: function () {}, onSwapsChanged: function () {} });
+            var rows = [], USDTT = TR.USDT_TOKENID;
+            stub(DB, 'allSwaps', function (cb) { cb(null, rows.slice()); });
+            stub(DB, 'getEvents', function (h, cb) { cb(null, []); });
+            stub(DB, 'getSecret', function (h, cb) { cb(null, '0xSECRET'); });
+            stub(DB, 'getRequest', function (h, cb) { cb(null, h === WH ? { reqAmount: '5', reqToken: 'ETH:' + EO.NET.usdt } : h === CH ? { reqAmount: '4.95', reqToken: 'minima' } : null); });
+            stub(DB, 'hasEvent', function (h, ev, cb) { cb(null, false); });
+            stub(DB, 'rememberLockCoin', function () { });
+            stub(DB, 'logEvent', function (h, ev, tok, amt, note, cb) { cb && cb(null); });
+            stub(DB, 'setSwapStatus', function (h, st, cb) { cb && cb(null); });
+            stub(DB, 'getSwap', function (h, cb) { cb(null, { hash: h, status: 'STARTED', buyToken: 'USDT' }); });
+            var WH = '0x' + '91'.repeat(32), CH = '0x' + '92'.repeat(32), RH = '0x' + '93'.repeat(32);
+            var claimCoin = { coinid: '0xCC', tokenid: USDTT, tokenamount: '4.95', state: { '0': '0x0A0A', '2': '[ETH:' + EO.NET.usdt + ']', '3': '999999', '4': '0x0B0B', '5': CH, '1': '1', '6': '0x01' } };
+            var myLock = { coinid: '0xRC', tokenid: USDTT, tokenamount: '4.95', state: { '0': '0x0B0B', '3': '50', '5': RH, '1': '1', '2': '[minima]', '6': '0x01' } };
+            stub(H, 'currentBlock', function (cb) { cb(null, 100); });
+            stub(H, 'scanByHash', function (h, ca, d, cb) { cb(null, h === CH ? [claimCoin] : []); });
+            stub(H, 'scanByHashDeep', function (h, ca, d, cb) { cb(null, h === CH ? [claimCoin] : []); });
+            stub(H, 'scanByKey', function (pk, ca, d, cb) { cb(null, rows.some(function (r) { return r.hash === RH; }) ? [myLock] : []); });
+            stub(H, 'claim', function (c, h, sec, addr, cb) { acts.push('claim'); cb(null, '0xTXP'); });
+            stub(H, 'refund', function (c, addr, cb) { acts.push('refund'); cb(null, '0xTXP'); });
+            stub(EO, 'make', function () {
+                return { getContract: function (cid, cb) { cb(null, !rows.some(function (r) { return r.hash === WH; }) ? null : { receiver: '0xeth', owner: '0x0A0A', amount: 5000000n, tokenContract: EO.NET.usdt, timelock: 3000000000, withdrawn: false, refunded: false }); },
+                    withdraw: function (cid, sec, cb) { acts.push('withdraw'); cb(null, '0xETX'); } };
+            });
+            function minute(m) { while (timers.length && clock - 1e12 < m * 60000) { var t = timers[0]; if (clock + t.ms - 1e12 > m * 60000) break; tick(); } clock = 1e12 + m * 60000; }
+            function pollNow(row) {
+                rows = [row]; var n = acts.length, gateFree = false;
+                AX.signgate.submit(function (release) { gateFree = true; release(); });   // the sweep holds no signing gate either
+                ST.poll(function () {});
+                polled.push([(clock - 1e12) / 60000, acts.slice(n), gateFree, started.length, !/^Sweep finished/.test(last())]);
+            }
+            minute(1);  pollNow({ hash: WH, myLegIsMinima: true, status: 'STARTED' });    // the maker's USDT counter-leg: withdraw
+            minute(20); pollNow({ hash: CH, myLegIsMinima: false, status: 'STARTED' });   // a MxUSD leg locked to me: claim
+            minute(40);                                                                  // held in its wait to minute 40
+            pollNow({ hash: RH, myLegIsMinima: true, status: 'STARTED' });              // my expired lock: refund
+            T.eq('9: a sell sweep held in its wait for 40 minutes (nothing locked, still waiting) never delays settlement: the withdraw (min 1), claim (min 20) and refund (min 40) each go out in that poll',
+                polled, [[1, ['withdraw'], true, 0, true], [20, ['claim'], true, 0, true], [40, ['refund'], true, 0, true]]);
+            restore();
+        })();
+
         // ======================= 7. N parallel sweep writes on one key: never two signatures in flight =======================
         var pending7 = [], inSign = 0, maxSign = 0, signed = 0, gated = 0, seed7 = 7;
         function rnd7() { seed7 = (seed7 * 1103515245 + 12345) % 2147483648; return seed7 / 2147483648; }

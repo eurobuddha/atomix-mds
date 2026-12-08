@@ -193,11 +193,12 @@
     //    clock never restarts; and a refusal that proves the endpoint did not take the tx is "not sent", not "unknown".
     function runGap() {
         var savedSign3 = AX.eth.signLegacyTx, signed = [], k = 0, t = 5000000;
-        var prices = [];
-        AX.eth.signLegacyTx = function (tx) { signed.push(tx.nonce); prices.push(tx.gasPriceWei); k++; return '0x' + ('0000' + tx.nonce.toString(16)).slice(-4) + ('0000' + k.toString(16)).slice(-4); };   // distinct bytes per signing
+        var prices = [], datas = [];
+        AX.eth.signLegacyTx = function (tx) { signed.push(tx.nonce); prices.push(tx.gasPriceWei); datas.push(tx.nonce + ':' + tx.data); k++; return '0x' + ('0000' + tx.nonce.toString(16)).slice(-4) + ('0000' + k.toString(16)).slice(-4); };   // distinct bytes per signing
         ETX._setNow(function () { return t; });
-        var pending = 7, mode = [], sent = [];
-        var rpc = { url: 'u', getTransactionCount: function (a, cb) { cb(null, BigInt(pending)); }, gasPrice: function (cb) { cb(null, 1000000000n); },
+        var pending = 7, mode = [], sent = [], minedN = 7, quote = 1000000000n;
+        var rpc = { url: 'u', getTransactionCount: function (a, cb) { cb(null, BigInt(pending)); }, gasPrice: function (cb) { cb(null, quote); },
+            getMinedCount: function (a, cb) { cb(null, BigInt(minedN)); },
             baseFeePerGasOrZero: function (cb) { cb(null, 0n); },
             sendRawTransaction: function (raw, cb) {
                 sent.push(raw);
@@ -230,8 +231,9 @@
             var lostRaw = sent[0];
             t += 20000; mode = []; send(outB);
             T.eq('B1 (b): the next send RE-BROADCASTS the lost bytes first, then signs 8 (the gap is filled)', [sent[1] === lostRaw, signed, typeof outB[1]], [true, [7, 8], 'string']);
-            pending = 9; t += 20000; send(outB);
-            T.eq('B1 (b): once the chain is past it the lost tx is not sent again', [sent.length, signed[2]], [4, 9]);
+            pending = 9; minedN = 9; t += 20000; send(outB);
+            T.eq('B1 (b): once the chain has MINED past it the lost tx is not sent again', [sent.length, signed[2]], [4, 9]);
+            minedN = 7;
 
             // (c) the re-broadcast does not go in either: refuse to sign above the gap; heal STALE_MS after the FIRST failure
             ETX.resetAll(); signed = []; sent = []; pending = 7;
@@ -241,11 +243,13 @@
             T.eq('B1 (c): nothing new is signed above a gap that did not fill (0.1.83 signed 8, 9 "OK" behind it)', signed, [7]);
             T.ok('B1 (c): the refusal is ETH_GAP, notSent, names the gapped tx in full', outC[1] && outC[1].gap && outC[1].notSent && /ETH_GAP: .*nonce 7, tx 0x[0-9a-f]{64}\)/.test(outC[1].message));
             T.ok('0.1.88: the re-broadcast gap is worded neutrally (no "next pass", which means nothing in the wallet)', outC[1] && !/next pass/.test(outC[1].message)
-                && /Nothing new was signed, so nothing can queue behind it; a later attempt signs once the earlier one is resolved or 120 s old\.$/.test(outC[1].message));
+                && /Nothing new was signed, so nothing can queue behind it; a later attempt signs once the network has that nonce\.$/.test(outC[1].message));
             var nSent = sent.length;
-            t = t0 + ETX.STALE_MS; mode = []; send(outC);
-            T.eq('B1 (c): the repeated failures did not restart the heal clock: at first failure + STALE_MS the slot is re-used', [signed, typeof outC[3]], [[7, 7], 'string']);
-            T.eq('B1 (c) / 0.1.85: an attempt STALE_MS old is not re-broadcast: only the new tx goes out', [sent.length - nSent, sent[sent.length - 1] !== sent[0]], [1, true]);
+            t = t0 + 10 * ETX.STALE_MS; mode = ['lost']; send(outC);
+            T.eq('0.1.94 (fifth review): an unknown attempt is never given up by age: 20 min later it is still sent again first, and no other call is signed at its nonce (0.1.85-0.1.93: re-used at STALE_MS)',
+                [signed, sent.length - nSent, sent[sent.length - 1] === sent[0], !!(outC[3] && outC[3].gap)], [[7], 1, true, true]);
+            mode = []; send(outC);
+            T.eq('B1 (c): once its bytes are taken, the next send signs above it', signed, [7, 8]);
 
             // (d) the re-broadcast is answered "nonce too low" everywhere: the slot is spent, sign above it
             ETX.resetAll(); signed = []; sent = []; pending = 7;
@@ -266,69 +270,44 @@
             t = t1 + ETX.STALE_MS; mode = []; send(outF);
             T.eq('B1 (f): a skipped slot does not postpone the heal: at STALE_MS after the last sync the send heals to pending', signed, [7, 8, 7]);
 
-            // (g) 0.1.92 (third review T1): a lock with a deadline whose answer was lost, then the deadline passes. A later
-            //     unrelated send must NOT re-broadcast the expired lock's bytes: it takes that nonce itself (filling the gap,
-            //     or replacing the expired lock in the pools). 0.1.91 re-broadcast the expired lock first.
-            ETX.resetAll(); signed = []; sent = []; pending = 7;
-            var outG = [], dl = t + 30000;   // the deadline passes 30 s after the lost answer (inside STALE_MS)
-            var lockAuth = function () { return t > dl ? 'the notice-to-lock deadline passed' : null; };
-            mode = ['lost'];
+            // (g) 0.1.94, fifth review: an unknown attempt is settled only by the chain; no OTHER call is ever signed at its
+            //     nonce; its own call may be signed again there at a higher price (a speed-up: whichever mines, it runs once)
+            var lockAuth = function () { return t > dl ? 'the notice-to-lock deadline passed' : null; }, dl;
+            function onlyLockAt7() { return datas.filter(function (d) { return d.indexOf('7:') === 0; }).every(function (d) { return d === '7:0xlock'; }); }
+            // V1: the expired lock sits in a pool (pending 8, mined 7); the next refund must not take 7 nor be lost behind
+            // a replacement: the lock's bytes go out again ("already known"), the refund signs 8
+            ETX.resetAll(); signed = []; sent = []; prices = []; datas = []; pending = 7; minedN = 7;
+            var outG = []; dl = t + 30000; mode = ['lost'];
             ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outG.push(e || h); }, lockAuth);
-            var lockRaw = sent[0];
-            t = dl + 1000; mode = []; send(outG);
-            T.eq('T1: after its deadline the lost lock is never re-broadcast; the next send signs ITS nonce (7) and fills the gap',
-                [sent.indexOf(lockRaw, 1), signed, typeof outG[1]], [-1, [7, 7], 'string']);
-            mode = []; send(outG);
-            T.eq('T1: the gap is settled: the following send signs 8, and the expired lock is still never sent again',
-                [signed[2], sent.filter(function (r) { return r === lockRaw; }).length], [8, 1]);
-            // 0.1.93 (fourth review F1): the replacement must OUTBID the expired lock in the pools (+12.5%, rounded up);
-            // 0.1.92 signed it at the same quote, which every node refuses as underpriced
-            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
-            var outH = []; dl = t + 30000; mode = ['lost'];
-            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock2', 0n, 100000n, function (e, h) { outH.push(e || h); }, lockAuth);
-            lockRaw = sent[0];
-            t = dl + 1000; mode = []; send(outH);
-            T.eq('F1: the expired lock (1.125 gwei) is replaced at its nonce at >= its price + 12.5% rounded up (1265625000 wei), not at the same quote',
-                [signed, prices[1] >= 1265625000n, prices[1] > prices[0]], [[7, 7], true, true]);
-            // underpriced anyway (a node asking more): the expired lock still waits in a pool → its nonce is KEPT, and the
-            // next replacement bids above the refused one; 0.1.92 forgot it and signed 8, queued behind the expired lock
-            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
-            var outI = []; dl = t + 30000; mode = ['lost'];
-            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock3', 0n, 100000n, function (e, h) { outI.push(e || h); }, lockAuth);
-            lockRaw = sent[0];
-            t = dl + 1000; mode = ['replacement transaction underpriced']; send(outI);
-            mode = []; send(outI);
-            T.eq('F1: a replacement refused as underpriced keeps the expired lock\'s nonce: the next send replaces it at 7, bidding higher again; the lock is never re-sent',
-                [signed, prices[2] > prices[1], !!(outI[1] && outI[1].notSent), typeof outI[2], sent.filter(function (r) { return r === lockRaw; }).length], [[7, 7, 7], true, true, 'string', 1]);
-            // "pending" already past its nonce: that may be the expired lock itself in a pool → still replaced, not dropped
-            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
-            var outJ = []; dl = t + 30000; mode = ['lost'];
-            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock4', 0n, 100000n, function (e, h) { outJ.push(e || h); }, lockAuth);
-            pending = 8; t = dl + 1000; mode = []; send(outJ);
-            T.eq('F1: a pending count past the expired lock\'s nonce (it may be waiting in a pool) does not drop it: the next send replaces it at 7',
-                signed, [7, 7]);
-            // "nonce too low" on the replacement: that nonce is MINED → forgotten, and this same send goes out at once above it
-            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
-            var outK = []; dl = t + 30000; mode = ['lost'];
-            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock5', 0n, 100000n, function (e, h) { outK.push(e || h); }, lockAuth);
-            pending = 8; t = dl + 1000; mode = ['nonce too low']; send(outK);
-            T.eq('F1: the replacement meets "nonce too low" (mined): the send is signed again at 8 in the same call and goes out',
-                [signed, typeof outK[1]], [[7, 7, 8], 'string']);
-            // no real send comes: with timers, a zero-value transfer to myself replaces the expired lock at the bump
-            ETX.resetAll(); signed = []; sent = []; prices = []; pending = 7;
-            var timers = [], hadTimer = Object.prototype.hasOwnProperty.call(globalThis, 'setTimeout'), oldTimer = globalThis.setTimeout, tos = [];
-            globalThis.setTimeout = function (fn) { timers.push(fn); };
-            var realSign = AX.eth.signLegacyTx;
-            AX.eth.signLegacyTx = function (tx) { tos.push(tx.to + ':' + String(tx.value) + ':' + tx.data); return realSign(tx); };
-            try {
-                dl = t + 30000; mode = ['lost'];
-                ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock6', 0n, 100000n, function () {}, lockAuth);
-                (timers.shift() || function () {})();  // 30 s: the deadline has not passed → nothing sent, watching again
-                var early = sent.length;
-                t = dl + 1000; mode = []; (timers.shift() || function () {})();
-            } finally { AX.eth.signLegacyTx = realSign; if (hadTimer) globalThis.setTimeout = oldTimer; else delete globalThis.setTimeout; }
-            T.eq('F1: no send of mine is coming: once the deadline has passed a zero-value self-transfer replaces the expired lock at its nonce, at the bump',
-                [early, signed, tos[1], prices[1] > prices[0]], [1, [7, 7], '0xGAP:0:0x', true]);
+            pending = 8; t = dl + 1000; mode = ['already known']; send(outG);
+            mode = ['lost']; send(outG);   // the refund's own answer is lost too: the lock's tracking is NOT overwritten by it
+            T.eq('V1: after its deadline the lost lock is still tracked; the refund signs 8, nothing else is ever signed at 7 (0.1.93: a self-cancel at 7 whose lost reply replaced the lock\'s tracking)',
+                [signed, onlyLockAt7(), typeof outG[1]], [[7, 8], true, 'string']);
+            pending = 9; minedN = 7; mode = ['already known', 'ok']; send(outG);
+            T.eq('V1: a pending count past it does not settle it: the next send still sends the lock\'s bytes first, and signs above both',
+                [sent[sent.length - 2] === sent[0], signed[signed.length - 1], onlyLockAt7()], [true, 9, true]);
+            minedN = 8; pending = 10; mode = []; var nS = sent.length; send(outG);
+            T.eq('(3): once the chain has mined nonce 7 the lock\'s tracking is cleared: nothing is re-sent, the send signs the next nonce',
+                [sent.length - nS, signed[signed.length - 1]], [1, 10]);
+            // V2: an unknown attempt priced at 7,875,000,000,000 wei (just under the ceiling); quotes fall back to normal.
+            // Nothing pins later sends above the ceiling: they sign at today's price, before and after the nonce mines.
+            ETX.resetAll(); signed = []; sent = []; prices = []; datas = []; pending = 7; minedN = 7;
+            quote = 7000000000000n; var outV = []; mode = ['lost']; dl = t + 30000;
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xhigh', 0n, 100000n, function (e, h) { outV.push(e || h); }, lockAuth);
+            t = dl + 1000; quote = 1000000000n; mode = ['already known']; send(outV);
+            minedN = 8; pending = 9; mode = []; send(outV);
+            T.eq('V2: an unknown attempt near the fee ceiling never blocks later sends: both sign at today\'s 1125000000 wei (0.1.93: a floor of 8859375000000 wei, above the ceiling, refused every send)',
+                [String(prices[0]), typeof outV[1], typeof outV[2], prices.slice(1).map(String)], ['7875000000000', 'string', 'string', ['1125000000', '1125000000']]);
+            // the speed-up: hours later the price has risen above what the lost lock paid; its OWN call is signed again at
+            // nonce 7 at max(today, its price + 12.5%); the withdraw signs 8. A retry of the lock's call is answered with it.
+            ETX.resetAll(); signed = []; sent = []; prices = []; datas = []; pending = 7; minedN = 7; quote = 1000000000n;
+            var outS = []; mode = ['lost'];
+            ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outS.push(e || h); });
+            quote = 4000000000n; t += 3600000; mode = []; send(outS);
+            T.eq('0.1.94: a lost attempt that today\'s price has outgrown is sped up: its own call again at 7 at 4500000000 wei, then the new send at 8',
+                [datas, String(prices[1]), sent.indexOf(sent[0], 1)], [['7:0xlock', '7:0xlock', '8:0x' + ('0000' + dk.toString(16)).slice(-4)], '4500000000', -1]);
+            mode = []; ETX.send(rpc, PRIV, '0xGAP', 1, '0xVault', '0xlock', 0n, 100000n, function (e, h) { outS.push(e || h); });
+            T.eq('0.1.94: a retry of that same call is answered with the sped-up tx and signs nothing', [outS[2], signed.length], [sent[1] && ('0x' + AX.hex.to(AX.eth.keccakBytes(AX.hex.from(sent[1])))), 3]);
         } finally { AX.eth.signLegacyTx = savedSign3; ETX._setNow(function () { return Date.now(); }); ETX.resetAll(); }
     }
 

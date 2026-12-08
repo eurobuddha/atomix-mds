@@ -29,6 +29,7 @@
             return S.mined.some(function (x) { return x.hash === h; });
         }
         S.rpc = { url: 'https://a.example', endpoints: ['https://a.example', 'https://b.example', 'https://c.example'],
+            getMinedCount: function (a, cb) { cb(null, BigInt(S.nonce)); },
             getTransactionCount: function (a, cb) { if (S.lag !== null) { var l = S.lag; S.lag = null; return cb(null, BigInt(l)); } cb(null, BigInt(S.pending())); },
             gasPrice: function (cb) { cb(null, S.quote); }, baseFeePerGasOrZero: function (cb) { cb(null, S.baseFee); },
             sendRawTransaction: function (raw, cb) {
@@ -93,12 +94,10 @@
         S = fresh(); out = [];
         S.net = 'lostAfter'; usdt(S, '500', out);
         S.net = 'ok'; S.lookupDown = true; t += 5000; usdt(S, '500', out);
-        T.eq('F1 (c): the lookup unanswered: refused, notSent, nothing signed', [!!out[1].notSent, !!out[1].gap, S.signed.length], [true, true, 1]);
-        T.ok('F1 (c): it names the earlier attempt in full', String(out[1].message).indexOf(out[0].txHash) >= 0);
-        T.ok('0.1.88: the lookup gap is worded neutrally (no "next pass")', !/next pass/.test(out[1].message)
-            && /Nothing new was signed; a later attempt signs once the earlier one is resolved or 120 s old\.$/.test(out[1].message));
+        T.eq('F1 (c) / 0.1.94: the lookup unanswered: the first attempt is still tracked (a pending count does not settle it), its bytes are "already known": answered with the first tx, nothing signed',
+            [out[1], S.signed.length], [out[0].txHash, 1]);
         S.lookupDown = false; t += 5000; usdt(S, '500', out); S.mine();
-        T.eq('F1 (c): once answered: the first tx, paid once', [out[2], S.signed.length, S.transfers()], [out[0].txHash, 1, 1]);
+        T.eq('F1 (c): asked again: the first tx, paid once', [out[2], S.signed.length, S.transfers()], [out[0].txHash, 1, 1]);
 
         // (d) our own tx was taken and MINED, a lagging "pending" read: the re-broadcast is "nonce too low" everywhere
         S = fresh(); out = [];
@@ -112,12 +111,12 @@
         S.net = 'ok'; t += 5000; usdt(S, '300', out); S.mine();
         T.eq('F1 (e): another transfer is signed above it, both go out', [typeof out[1], S.signed.map(function (x) { return x.nonce; }), S.transfers()], ['string', [7, 8], 2]);
 
-        // (f) the same transfer retried STALE_MS after an attempt that never left: signed again at the SAME nonce (the
-        //     stale heal), so at most one of the two can mine
+        // (f) the same transfer retried STALE_MS after an attempt that never left: 0.1.94, its bytes go out again (never a
+        //     new signature by age) and the retry IS that transfer
         S = fresh(); out = [];
         S.net = 'lost'; usdt(S, '500', out);
         S.net = 'ok'; t += ETX.STALE_MS; usdt(S, '500', out); S.mine();
-        T.eq('F1 (f): retried STALE_MS later: signed at the same nonce, paid once', [S.signed.map(function (x) { return x.nonce; }), S.transfers()], [[7, 7], 1]);
+        T.eq('F1 (f): retried STALE_MS later: the same tx, signed once, paid once', [S.signed.map(function (x) { return x.nonce; }), out[1], S.transfers()], [[7], out[0].txHash, 1]);
 
         // ---- F2 (BLOCKING): an unknown attempt that never reached a node, no ETH send for 7 hours, gas has risen, then
         //      the time-critical withdraw (reveals a secret) or refund ----
@@ -130,8 +129,9 @@
         ETX.send(S.rpc, PRIV, '0xWALLET', 1, VAULT, '0xbbbb', 0n, 160000n, function (e, h) { out.push(e || h); });
         var blocks = 0, w = S.signed[S.signed.length - 1];
         while (blocks < 150 && S.mined.indexOf(w) < 0) { S.mine(); blocks++; }
-        T.eq('F2: the 7-hour-old attempt is not re-broadcast; the withdraw takes its slot at today\'s price and mines within 30 min',
-            [S.seen.filter(function (r) { return r === rawA; }).length, w.nonce, w.data, S.mined.indexOf(w) >= 0], [1, 7, '0xbbbb', true]);
+        var a2 = S.signed[1];
+        T.eq('F2 / 0.1.94: the 7-hour-old attempt\'s OWN call is signed again at its nonce at today\'s price (its old bytes are not re-sent); the withdraw signs 8; both mine within 30 min',
+            [S.seen.filter(function (r) { return r === rawA; }).length, a2.nonce, a2.data, S.mined.indexOf(a2) >= 0, w.nonce, w.data, S.mined.indexOf(w) >= 0], [1, 7, '0xaaaa', true, 8, '0xbbbb', true]);
 
         // ---- (c) non-blocking: refusal words ----
         function classify(msg) {
